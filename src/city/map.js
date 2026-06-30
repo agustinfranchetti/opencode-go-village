@@ -22,7 +22,7 @@ export const POIS = [
   { id: "park", name: "Green Park", type: "open", x: WORLD_W * 0.26, y: WORLD_H * 0.72, r: 85, color: "#15803d" },
   { id: "pond", name: "The Pond", type: "open", x: WORLD_W * 0.5, y: WORLD_H * 0.86, r: 70, color: "#0e7490" },
   { id: "woods", name: "The Woods", type: "open", x: WORLD_W * 0.12, y: WORLD_H * 0.5, r: 80, color: "#1a5c2e" },
-  { id: "shrine", name: "The Old Shrine", type: "civic", x: WORLD_W * 0.88, y: WORLD_H * 0.5, r: 55, color: "#8b7355" },
+  { id: "shrine", name: "The Old Shrine", type: "civic", x: WORLD_W * 0.88, y: WORLD_H * 0.38, r: 55, color: "#8b7355" },
 ];
 
 // House plots — assigned one per citizen at startup, arranged in two rows.

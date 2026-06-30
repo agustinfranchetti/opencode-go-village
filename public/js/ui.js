@@ -92,6 +92,9 @@ function handle(msg) {
     case "miracle":
       addFeed({ cls: "miracle", html: `✦ <span class="who">${esc(payload.prayerFrom)}</span>'s prayer was granted — ${esc(payload.how)}${payload.codeEdit ? ' <span class="to">(reality reshaped)</span>' : ''}` });
       break;
+    case "divineAct":
+      addFeed({ cls: "miracle", html: `✦ a divine hand: ${esc(payload.how)}` });
+      break;
     case "divineMessage":
       if (payload.fromPlayer) break; // shown in the communion chat, not the feed
       addFeed({ cls: "divine", html: `✦ a divine voice speaks to ${esc(payload.prayerFrom)}: ${esc(payload.message)}` });

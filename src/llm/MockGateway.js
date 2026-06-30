@@ -104,12 +104,20 @@ const DIVINE_REPLIES = [
   "The shrine remembers. I will not forget what you asked.",
   "Small miracles for small requests. Take what you need.",
 ];
-const GOD_DECIDES = [
-  { action: "grant", how: "I add food to the village stores.", message: "Eat well tonight.", code_edit: false },
-  { action: "grant", how: "I add wood to the village stores.", message: "Build, and stay warm.", code_edit: false },
-  { action: "grant", how: "I send a gentle rain.", message: "The crops will thank you.", code_edit: false },
-  { action: "wait", reason: "The time is not yet." },
-  { action: "ignore", reason: "It is not mine to grant." },
+
+// Autonomous god acts — a mix of benevolence and cruelty, so the demo shows
+// the god intervening on its own. Cycled through each time the god thinks.
+const GOD_ACTS = [
+  { action: "act", how: "I send sheep to crop the grass.", message: "Behold — I have given the hillside wool and hooves.", miracles: [{ type: "spawn", species: "sheep", count: 2, near: "park" }] },
+  { action: "act", how: "I add food to the stores.", message: "Eat well tonight, little ones.", miracles: [{ type: "resource", name: "food", amount: 8 }] },
+  { action: "act", how: "I send a wolf among them.", message: "A shadow walks the treeline. Beware.", miracles: [{ type: "spawn", species: "wolf", count: 1, near: "woods" }] },
+  { action: "act", how: "I raise a wayside shrine.", message: "Let there be a place to kneel.", miracles: [{ type: "build", label: "Wayside Shrine", kind: "shrine", near: "plaza" }] },
+  { action: "act", how: "I darken the village's mood.", message: "A heaviness settles over the roofs.", miracles: [{ type: "mood", amount: -0.2 }] },
+  { action: "act", how: "I tend to their weariness.", message: "Rest now. I have touched your tired bones.", miracles: [{ type: "needs", amount: 0.4 }] },
+  { action: "act", how: "I add fish to the waters.", message: "The pond stirs with silver.", miracles: [{ type: "fish", amount: 8 }] },
+  { action: "act", how: "I plant the instinct of sleep in their minds.", message: "When the fire is fed and the sun drops, lie down. Even children know this.", miracles: [{ type: "know", text: "You know that when you are tired, you can simply rest or sleep to recover your strength.", to: "all" }] },
+  { action: "observe", reason: "The village hums; I watch." },
+  { action: "observe", reason: "Not yet. I wait." },
 ];
 
 export class MockGateway {
@@ -151,17 +159,29 @@ export class MockGateway {
       return JSON.stringify(persona);
     }
 
-    // ---- god decides on queued prayers ----
-    if (/Choose how to respond to these prayers/.test(u)) {
-      const m = u.match(/(\d+)\.\s[^]*?prays:/);
-      const prayerNum = m ? Number(m[1]) : 1;
-      const d = GOD_DECIDES[this._godDecideIdx++ % GOD_DECIDES.length];
-      return JSON.stringify({ ...d, prayer: prayerNum });
+    // ---- god decides / acts autonomously (reads the village, then acts) ----
+    if (/act on your own/.test(u)) {
+      // if there are pending prayers, sometimes grant the first one
+      const hasPrayers = /prays:/.test(u);
+      if (hasPrayers && Math.random() < 0.4) {
+        const m = u.match(/(\d+)\.\s[^]*?prays:/);
+        const prayerNum = m ? Number(m[1]) : 1;
+        return JSON.stringify({
+          action: "grant",
+          prayer: prayerNum,
+          how: "I add food to the village stores.",
+          message: "Eat well tonight, little ones.",
+          miracles: [{ type: "resource", name: "food", amount: 6 }],
+          command: null,
+        });
+      }
+      const d = GOD_ACTS[this._godDecideIdx++ % GOD_ACTS.length];
+      return JSON.stringify({ ...d, command: null });
     }
 
     // ---- god converses with the player (fellow god) ----
     if (/Reply now|other god says to you/i.test(u)) {
-      return DIVINE_REPLIES[Math.floor(Math.random() * DIVINE_REPLIES.length)];
+      return JSON.stringify(this._divineConverse(u));
     }
 
     // ---- citizen decision ----
@@ -215,6 +235,71 @@ export class MockGateway {
       return JSON.stringify({ action: "reflect", content: pick(THOUGHTS) });
     }
     return JSON.stringify({ action: "do", description: pick(DO_LINES) });
+  }
+
+  // Interpret the player's communion message and return a {reply, miracles}
+  // that actually does what they asked — so the demo shows real god power.
+  _divineConverse(u) {
+    const m = u.match(/other god says to you:\s*"([^"]*)"/i);
+    const text = (m ? m[1] : "").toLowerCase();
+    const miracles = [];
+    const replyParts = [];
+
+    if (/sheep|lamb|ewe|flock/.test(text)) {
+      miracles.push({ type: "spawn", species: "sheep", count: 2, near: "park" });
+      replyParts.push("I have set sheep to crop the hillside — wool and hooves, flesh and bone.");
+    }
+    if (/deer|stag|doe|buck/.test(text)) {
+      miracles.push({ type: "spawn", species: "deer", count: 2, near: "woods" });
+      replyParts.push("Two deer now thread the treeline.");
+    }
+    if (/wolf|wolves|beast|predator/.test(text)) {
+      miracles.push({ type: "spawn", species: "wolf", count: 1, near: "woods" });
+      replyParts.push("A wolf goes among them. I do not promise it will be kind.");
+    }
+    if (/rain|food|harvest|bread|grain|hungry|famine/.test(text)) {
+      miracles.push({ type: "resource", name: "food", amount: 10 });
+      replyParts.push("The stores swell with food. Eat well tonight.");
+    }
+    if (/wood|timber|tree|lumber|grove/.test(text)) {
+      miracles.push({ type: "resource", name: "wood", amount: 10 });
+      replyParts.push("I have laid wood at hand.");
+    }
+    if (/fish|pond|river|trout|water/.test(text)) {
+      miracles.push({ type: "fish", amount: 10 });
+      replyParts.push("The waters stir with silver again.");
+    }
+    if (/church|chapel|temple|cathedral/.test(text)) {
+      miracles.push({ type: "build", label: "Church", kind: "church", near: "plaza" });
+      replyParts.push("A church rises by the plaza, as you asked.");
+    } else if (/shrine|altar|temple/.test(text)) {
+      miracles.push({ type: "build", label: "Shrine", kind: "shrine", near: "plaza" });
+      replyParts.push("I have raised a shrine.");
+    }
+    if (/sleep|rest|tired|weary|exhaust/.test(text)) {
+      miracles.push({ type: "know", text: "You know that when you are tired, you can simply rest or sleep to recover your strength.", to: "all" });
+      miracles.push({ type: "needs", amount: 0.4 });
+      replyParts.push("I have touched the back of every mind with the oldest instinct: when the sun drops and the fire is fed, lie down.");
+    }
+    if (/mood|spirit|sad|glad|joy|grief|despair/.test(text)) {
+      const lift = /sad|grief|despair|glum|low/.test(text);
+      miracles.push({ type: "mood", amount: lift ? 0.25 : -0.2 });
+      replyParts.push(lift ? "I lift their spirits — a small light in the grey." : "I let a heaviness fall over the roofs.");
+    }
+    if (/evil|curs|plague|blight|punish|wrath|smite/.test(text)) {
+      miracles.push({ type: "spawn", species: "wolf", count: 2, near: "woods" });
+      miracles.push({ type: "mood", amount: -0.3 });
+      miracles.push({ type: "resource", name: "food", amount: -5 });
+      replyParts.push("Then curse it is. Wolves come, spirits break, the larder thins. So speaks my wrath.");
+    }
+
+    if (!miracles.length) {
+      miracles.push({ type: "resource", name: "food", amount: 5 });
+      replyParts.push("I have added a little to the stores. Small miracles for small requests.");
+    }
+
+    const reply = replyParts.join(" ") || pick(DIVINE_REPLIES);
+    return { reply, miracles, command: null };
   }
 }
 

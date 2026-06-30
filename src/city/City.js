@@ -180,6 +180,97 @@ export class City {
     return null;
   }
 
+  // Execute structured miracles issued by the god. Each is {type, ...}. These
+  // are REAL world mutations — animals appear, resources change, minds are
+  // touched, buildings rise. Returns short descriptions of what was done.
+  // `from` is who the god is acting on behalf of (a petitioner name, "You"
+  // for the player, or "the god" for autonomous acts).
+  performMiracles(miracles, { from } = {}) {
+    const done = [];
+    if (!Array.isArray(miracles)) return done;
+    for (const m of miracles) {
+      if (!m || typeof m !== "object" || !m.type) continue;
+      try {
+        switch (m.type) {
+          case "spawn": {
+            const species = ["sheep", "deer", "wolf"].includes(m.species) ? m.species : "sheep";
+            const count = Math.max(1, Math.min(20, Math.floor(Number(m.count)) || 1));
+            const near = m.near
+              ? this.pois.find((p) => p.id === m.near || p.name.toLowerCase() === String(m.near).toLowerCase())
+              : null;
+            this.ecosystem.godSpawn(species, count, near);
+            done.push(`spawned ${count} ${species}${near ? ` near ${near.name}` : ""}`);
+            break;
+          }
+          case "resource": {
+            const name = m.name === "wood" || m.name === "food" ? m.name : "food";
+            const amount = Math.max(-50, Math.min(50, Math.floor(Number(m.amount)) || 5));
+            this.addResource(name, amount);
+            done.push(`${amount >= 0 ? "added" : "took"} ${Math.abs(amount)} ${name}`);
+            break;
+          }
+          case "fish": {
+            const amount = Math.max(-30, Math.min(30, Math.floor(Number(m.amount)) || 5));
+            this.ecosystem.fish = Math.max(0, this.ecosystem.fish + amount);
+            this.emit("resource", { ...this.resources });
+            done.push(`${amount >= 0 ? "added" : "took"} ${Math.abs(amount)} fish`);
+            break;
+          }
+          case "build": {
+            const near = m.near ? this.pois.find((p) => p.id === m.near) : null;
+            const x = near ? near.x + (Math.random() - 0.5) * 90 : this.world.w * (0.2 + Math.random() * 0.6);
+            const y = near ? near.y + (Math.random() - 0.5) * 90 : this.world.h * (0.2 + Math.random() * 0.6);
+            const built = {
+              id: `b${++bid}`,
+              x: Math.round(x),
+              y: Math.round(y),
+              label: String(m.label || "Shrine").slice(0, 40),
+              builtBy: from || "the god",
+              builtAt: Date.now(),
+              kind: String(m.kind || "shrine").slice(0, 24),
+            };
+            this.buildings.push(built);
+            this.emit("build", { id: built.id, x: built.x, y: built.y, label: built.label, builtBy: built.builtBy });
+            done.push(`raised ${built.label}`);
+            break;
+          }
+          case "know": {
+            const text = String(m.text || "").slice(0, 200);
+            if (!text) break;
+            const targets = (m.to && m.to !== "all")
+              ? [this.citizenById(m.to)].filter(Boolean)
+              : this.citizens;
+            for (const c of targets) c._remember(text);
+            done.push(`planted knowledge in ${targets.length} villager${targets.length === 1 ? "" : "s"}`);
+            break;
+          }
+          case "mood": {
+            const amt = Math.max(-0.5, Math.min(0.5, Number(m.amount) || 0.1));
+            for (const c of this.citizens) c.mood = Math.max(0, Math.min(1, c.mood + amt));
+            done.push(amt >= 0 ? "lifted the village's spirits" : "weighed spirits down");
+            break;
+          }
+          case "needs": {
+            const amt = Math.max(-1, Math.min(1, Number(m.amount) || 0.5));
+            for (const c of this.citizens) {
+              for (const k of ["hunger", "energy", "social", "purpose"]) {
+                c.needs[k] = Math.max(0, Math.min(1, c.needs[k] + amt));
+              }
+            }
+            done.push(amt >= 0 ? "tended to the village's needs" : "drained the village's needs");
+            break;
+          }
+          default:
+            break;
+        }
+      } catch (e) {
+        this.emit("log", { level: "warn", msg: `miracle '${m.type}' failed: ${e.message}` });
+      }
+    }
+    if (done.length) this.emit("divineAct", { how: done.join("; "), by: from || "the god" });
+    return done;
+  }
+
   moodNudge(citizen, amt) {
     citizen.mood = Math.max(0, Math.min(1, citizen.mood + amt));
   }

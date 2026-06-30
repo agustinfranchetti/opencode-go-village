@@ -221,6 +221,24 @@ export class Ecosystem {
     return { ok: true };
   }
 
+  // God-driven creation. Bypasses carrying-capacity logic — the god wills
+  // creatures into being. Also revives a locally-extinct species.
+  godSpawn(species, count = 1, near) {
+    if (!["sheep", "deer", "wolf"].includes(species)) return;
+    if (this._extinct) this._extinct[species] = false;
+    for (let i = 0; i < count; i++) {
+      if (near) {
+        this._spawn(
+          species,
+          near.x + (Math.random() - 0.5) * near.r * 1.2,
+          near.y + (Math.random() - 0.5) * near.r * 1.2
+        );
+      } else {
+        this._spawn(species);
+      }
+    }
+  }
+
   nearbyWildlife(x, y) {
     const R = 165;
     const counts = { sheep: 0, deer: 0, wolf: 0 };

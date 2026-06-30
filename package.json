@@ -1,0 +1,22 @@
+{
+  "name": "agent-village",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A 2D village sim where every OpenCode Go model is an autonomous, model-driven citizen working to build a good society.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "demo": "node scripts/demo.js",
+    "lint": "for f in src/index.js src/llm/*.js src/city/*.js src/server/*.js src/store/*.js scripts/*.js public/js/*.js; do node --check \"$f\" || exit 1; done",
+    "reset": "node -e \"require('fs').rmSync('data',{recursive:true,force:true});console.log('Village wiped. Starting fresh.')\"",
+    "fresh": "npm run reset && npm start",
+    "db": "node scripts/db.js",
+    "history": "node scripts/history.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

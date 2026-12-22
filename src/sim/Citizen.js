@@ -196,7 +196,7 @@ const publicConversation = (talk) => talk && { id: talk.id, with: talk.with, tur
 
 export function publicCitizen(c) {
   return {
-    id: c.id, name: c.name, age: c.age, trait: c.trait, bio: c.bio, goal: c.goal, modelId: c.modelId, modelName: c.modelName, color: c.color,
+    id: c.id, name: c.name, age: c.age, trait: c.trait, bio: c.bio, goal: c.goal, modelId: c.modelId, modelName: c.modelName, lentMind: c.lentMind ?? null, color: c.color,
     look: { ...c.look }, x: round(c.x), y: round(c.y), facing: round(c.facing),
     needs: roundNeeds(c.needs), health: round(c.health), mood: round(c.mood), alive: c.alive,
     inventory: { ...c.inventory }, homeId: c.homeId, partnerId: c.partnerId, tradeId: c.tradeId, skills: { ...c.skills },
@@ -239,7 +239,7 @@ function poseOf(c, talking, reacting) {
 
 const TRANSIENT = new Set([
   "run", "conversation", "reaction", "saying", "playerTalk", "busy", "path", "pathAt", "stuckFor", "moving", "spot", "claims", "avoid", "recentWork",
-  "slowClock", "task", "lookAt", "running", "queued",
+  "slowClock", "task", "lookAt", "running", "queued", "lentMind",
 ]);
 
 export function serializeCitizen(c) {

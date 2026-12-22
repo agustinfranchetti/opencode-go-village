@@ -1,5 +1,6 @@
 import { ITEM_IDS } from "/shared/content.js";
 import { capitalize, t, tEnum } from "../i18n.js";
+import { thing as named } from "./describe.js";
 import { fill, h, isTouch } from "./dom.js";
 import { icon } from "./icons.js";
 import { iconButton } from "./widgets.js";
@@ -42,7 +43,10 @@ export function createWalk({ state, view, net, actions, describe }) {
     if (!found) return null;
     const { kind, thing } = found;
     if (kind === "citizen") return thing.alive === false ? null : ["talk", t("walk.talk", { name: thing.name })];
-    if (kind === "building") return thing.status === "site" || thing.kind === "farm" ? ["help_work", t("walk.help", { name: describe.buildingName(thing.kind, thing.name) })] : null;
+    if (kind === "building") {
+      const site = thing.status === "site";
+      return site || thing.kind === "farm" ? ["help_work", t(site ? "walk.help" : "walk.work", { name: named(thing.kind, thing.name) })] : null;
+    }
     return thing.amount >= 1 ? ["gather", t("walk.gather", { item: tEnum("item", { tree: "wood", berry: "berries", rock: "stone" }[thing.kind]) })] : null;
   }
 

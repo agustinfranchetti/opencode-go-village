@@ -5,6 +5,15 @@ import { portrait } from "./portrait.js";
 
 export const closeButton = (onclose) => h("button.shut", { type: "button", "aria-label": t("app.close"), onclick: onclose }, icon("close", { size: 20 }));
 
+export function consentRow(answer) {
+  return h("div.consent", {}, h("button.btn.gold", { type: "button", onclick: () => answer(true) }, icon("check", { size: 18 }), t("ask.yes")), h("button.btn", { type: "button", onclick: () => answer(false) }, icon("close", { size: 18 }), t("ask.no")));
+}
+
+export function readingNote({ source, capped }, { live, changeCap }) {
+  if (source !== "local") return null;
+  return h("p.muted", {}, t(capped ? "ask.local.capped" : live ? "ask.local.failing" : "ask.local.offline"), capped && h("button.btn", { type: "button", onclick: changeCap }, t("cap.change")));
+}
+
 export function iconButton(name, label, onclick, { class: extra = "knob", size = 22, side } = {}) {
   return h("button", { type: "button", class: extra, "aria-label": label, dataset: { tip: label, ...(side ? { side } : {}) }, onclick }, icon(name, { size }));
 }

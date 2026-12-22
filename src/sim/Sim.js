@@ -106,7 +106,7 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     completeBuilding: (building, by) => completeBuilding(sim, building, by),
     witness: (x, y, options) => witness(sim, x, y, options),
     playerSay: (id, text) => playerSay(sim, id, text),
-    attend: (id) => attend(sim, id),
+    attend: (id, options) => attend(sim, id, options),
     mindFor: (c) => (sim.mind && !c.cradle && c.age >= THINKING_AGE && sim.mind.canThink?.(c) !== false ? sim.mind : null),
     rouse,
     hurt,

@@ -11,7 +11,7 @@ import { createGodbar } from "./godbar.js";
 import { createGuide } from "./guide.js";
 import { createHerald, placeOf, weightOf } from "./herald.js";
 import { icon } from "./icons.js";
-import { createMinds, describeTrouble, mindsVerdict, PROVIDERS } from "./minds.js";
+import { createMinds, describeTrouble, isLive, mindsVerdict, PROVIDERS } from "./minds.js";
 import { createPhoto } from "./photo.js";
 import { createPrefs } from "./prefs.js";
 import { createRival } from "./rival.js";
@@ -23,6 +23,8 @@ import { troubleOf } from "./trouble.js";
 import { createWalk } from "./walk.js";
 
 const FEED_LIMIT = 700;
+const SOLID = ".invite:not([hidden]), .notice, .dial-face, .toast, .answer:not([hidden])";
+const CINEMA_SOLID = "section.cinema .bar, .caption.shown";
 const DRAWERS = { book: createBook, rival: createRival, minds: createMinds };
 const SHEETS = { settings: createSettings, help: createHelp, descend: createDescend };
 const idOf = (v) => (v && typeof v === "object" ? v.id : v) ?? null;
@@ -78,9 +80,10 @@ export function createApp({ root, net, loadView }) {
       try {
         const reply = await net.power(action);
         const result = reply.results?.[0] ?? reply;
-        const text = capitalize(result.ok ? done ?? describe.deed(result.power ?? action.power, { ...action, ...result.params }, result) : describe.failure(result));
+        const text = capitalize(!result.power && reply.note ? reply.note : result.ok ? done ?? describe.deed(result.power ?? action.power, { ...action, ...result.params }, result) : describe.failure(result));
+        const alone = reply.source === "local" && isLive(state.minds) && t(reply.capped ? "ask.local.capped" : "ask.local.failing");
         if (!quiet) actions.toast(text, { bad: !result.ok });
-        return { ok: result.ok, text, result };
+        return { ok: result.ok, text: alone ? `${text}. ${alone}` : text, result };
       } catch (error) {
         const text = actions.explain(error);
         if (!quiet) actions.toast(text, { bad: true });
@@ -122,11 +125,12 @@ export function createApp({ root, net, loadView }) {
       const inPerson = state.modeKind() === "avatar";
       document.exitPointerLock?.();
       dialogue = createDialogue({
-        id, state, conversations, inPerson, onclose: closeDialogue,
+        id, state, conversations, inPerson, onclose: closeDialogue, oncap: actions.changeCap,
         attend: net.attend,
         speak: (who, text) => (state.modeKind() === "avatar" ? net.act({ kind: "talk", target: who, text }) : net.say(who, text)),
       });
       hud.node.append(dialogue.node);
+      resized.observe(dialogue.node);
       arrange();
       dialogue.focus();
       if (state.modeKind() === "god") show((v) => v.focus(id, 5.5));
@@ -191,6 +195,7 @@ export function createApp({ root, net, loadView }) {
         actions.toast(actions.explain(error), { bad: true });
       }
     },
+    changeCap: () => openPanel("minds", { at: "cap" }),
     openBook(tab) {
       if (panel?.kind === "book") return panel.show(tab);
       openPanel("book", { tab });
@@ -371,13 +376,19 @@ export function createApp({ root, net, loadView }) {
     if (!cinema && !photo) show((v) => v.frame?.(openWindow()));
   }
 
+  const resized = new ResizeObserver(() => arrange());
+
+  function overlays() {
+    return [...document.querySelectorAll(cinema ? CINEMA_SOLID : SOLID)].map((node) => node.getBoundingClientRect()).filter((r) => r.width && r.height);
+  }
+
   function openWindow() {
-    const free = { left: 0, right: 0, top: innerWidth < 760 ? 60 : 92, bottom: 0 };
+    const free = { left: 0, right: 0, top: innerWidth < 760 ? 60 : 92, bottom: 0, headroom: !dialogue ? 0 : innerWidth < 760 ? 124 : 60 };
     const eat = (node) => {
       if (!node?.offsetWidth) return;
       const { offsetLeft: x, offsetTop: y, offsetWidth: w, offsetHeight: tall } = node;
       if (w > innerWidth * 0.55 && y + tall < innerHeight * 0.3) free.top = Math.max(free.top, y + tall);
-      else if (w > innerWidth * 0.55 || y > innerHeight * 0.4) free.bottom = Math.max(free.bottom, innerHeight - y);
+      else if (w > innerWidth * 0.55) free.bottom = Math.max(free.bottom, innerHeight - y);
       else if (x + w / 2 < innerWidth / 2) free.left = Math.max(free.left, x + w);
       else free.right = Math.max(free.right, innerWidth - x);
     };
@@ -389,12 +400,14 @@ export function createApp({ root, net, loadView }) {
   function renderCard() {
     if (!hud) return;
     hud.card?.dispose();
+    if (hud.card) resized.unobserve(hud.card.node);
     hud.card?.node.remove();
     hud.card = null;
     const { selection } = state;
     if (selection) {
       hud.card = selection.kind === "citizen" ? createVillagerCard({ id: selection.id, state, net, actions, describe }) : createPlaceCard({ selection, state, actions, describe });
       hud.node.append(hud.card.node);
+      resized.observe(hud.card.node);
     }
     arrange();
   }
@@ -448,6 +461,7 @@ export function createApp({ root, net, loadView }) {
   function closeDialogue() {
     if (!dialogue) return;
     dialogue.dispose();
+    resized.unobserve(dialogue.node);
     dialogue.node.remove();
     dialogue = null;
     document.activeElement?.blur();
@@ -520,7 +534,7 @@ export function createApp({ root, net, loadView }) {
 
   function welcome() {
     const minds = state.minds ?? {};
-    const models = (minds.models ?? []).filter((m) => m.state !== "missing").length;
+    const models = new Set(state.living().map((c) => c.modelId)).size;
     const verdict = mindsVerdict(minds);
     const minding = verdict === "offline" ? t("title.minds.offline") : verdict === "failing" ? t("title.minds.failing") : t(models === 1 ? "title.minds.one" : "title.minds", { n: models });
     const greet = (latest) => title?.ready(`${t("title.day", { day: state.day, n: state.living().length })} ${minding}`, latest);
@@ -753,6 +767,7 @@ export function createApp({ root, net, loadView }) {
       view = await loadView();
       view.setQuality(prefs.get("quality"));
       wireView();
+      view.keepClear?.(overlays);
     } catch (error) {
       console.error(error);
       view = null;

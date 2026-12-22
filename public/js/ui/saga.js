@@ -1,5 +1,5 @@
 import { and, capitalize, has, t, tEnum } from "../i18n.js";
-import { isErrand, taleText, thing } from "./describe.js";
+import { isErrand, some as several, taleText, thing } from "./describe.js";
 
 export const SAGA_TYPES = [
   "tale", "arrived", "built", "destroyed", "trade", "proposal", "law", "rejected", "repealed", "bond", "prayer", "power", "rival", "attack", "killed", "died", "revived",
@@ -53,13 +53,13 @@ export function createSaga({ person, linked = (text) => [text], nameOf, rivalNam
       season: t(`saga.season.${params.season}`),
       text: params.text ?? "",
       count: params.count ?? 1,
-      what: power === "spawn_animal" ? tEnum("animal", params.count === 1 ? params.species : `${params.species}.many`).toLowerCase()
+      what: power === "spawn_animal" ? several(params.species, params.count)
         : power === "plant" ? tEnum("node", `${params.node}.many`).toLowerCase()
-        : params.kind ? thing(params.kind, params.name) : has(`node.${params.target}`) ? tEnum("node", params.target) : has(`animal.${params.target}`) ? tEnum("animal", params.target) : t("saga.something"),
+        : params.kind ? (params.count > 1 ? several(params.kind, params.count) : thing(params.kind, params.name)) : has(`one.${params.target}`) ? several(params.target, params.count) : t("saga.something"),
     };
     if (vars.names === t("deed.everyone") || (e.affected?.length > 4 && e.affected.length >= living() - 1)) vars.names = t("deed.everyone");
     const voice = e.by === "player" ? "you" : "rival";
-    const detail = power === "weather" ? `weather.${params.weather}` : power === "need" && params.amount < 0 ? "need.less" : power;
+    const detail = power === "weather" ? `weather.${params.weather}` : power === "need" && params.amount < 0 ? "need.less" : power === "destroy" && params.fire ? "burn" : power;
     const key = `saga.${voice}.${detail}`;
     const words = has(key) ? line(key, vars) : [tEnum("power", power).toLowerCase()];
     return hit.length ? [...words, ...line("saga.hit", { names: folk(hit) })] : words;
@@ -95,7 +95,7 @@ export function createSaga({ person, linked = (text) => [text], nameOf, rivalNam
       const own = list.filter((e) => (by === "player" ? e.by === "player" : e.by !== "player") && !["law", "repeal", "revive"].includes(e.power));
       if (!own.length) return [];
       const grand = own.filter((e) => !isErrand(e));
-      const deeds = uniqueBy(grand.length ? grand : own.slice(0, 2), (e) => `${e.power}${e.params?.weather ?? ""}${e.params?.kind ?? ""}`).map(godly);
+      const deeds = uniqueBy(grand.length ? grand : own.slice(0, 2), (e) => `${e.power}${e.params?.weather ?? ""}${e.params?.season ?? ""}${e.params?.kind ?? ""}${e.params?.fire ?? ""}`).map(godly);
       return [line(`saga.${by}.deeds`, { rival: own[0].byName ?? rivalName(), list: some(deeds, 5) }, own[0].day * 5 + Math.floor((own[0].hour ?? 0) / 6))];
     }),
     rival: (list) => line("saga.rivalSaid", { rival: list[0].name ?? rivalName(), text: list[0].text }, list[0].t),
@@ -143,6 +143,8 @@ export function createSaga({ person, linked = (text) => [text], nameOf, rivalNam
     const small = new Set(events.filter((e) => e.type === "tale" && SMALL_TALES.has(e.kind)));
     const marvel = events.some((e) => e.type === "tale" && ["giant", "glow"].includes(e.kind));
     const fell = events.some((e) => e.type === "tale" && e.kind === "meteor");
+    const blamed = new Set(divine.flatMap((e) => [...(e.destroyed ?? []), ...(e.lostBuildings ?? []), ...(e.power === "destroy" ? e.affected ?? [] : [])]));
+    const mourned = events.filter((e) => e.type === "tale" && ["meteor", "fireLost", "stormDamage"].includes(e.kind)).map((e) => taleText(e).toLowerCase());
     let minor = 0;
     const groups = [];
     for (const e of events) {
@@ -151,6 +153,7 @@ export function createSaga({ person, linked = (text) => [text], nameOf, rivalNam
       if (e.type === "trade" && !e.founded) continue;
       if (e.type === "power" && (e.ok === false || (e.power === "meteor" && fell))) continue;
       if ((e.type === "arrived" && told.has(e.from)) || conjured(e)) continue;
+      if (e.type === "destroyed" && (blamed.has(e.building) || (e.name && mourned.some((text) => text.includes(e.name.toLowerCase()))))) continue;
       if (e.type === "tale" && small.has(e) && ++minor > 1) continue;
       const known = groups.find((g) => g.type === e.type);
       if (known && TELL[e.type]) known.list.push(e);

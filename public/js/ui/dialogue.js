@@ -1,3 +1,4 @@
+import { AVATAR_FORMS } from "/shared/content.js";
 import { t, tEnum, tList } from "../i18n.js";
 import { fill, h, isTouch, setText } from "./dom.js";
 import { icon } from "./icons.js";
@@ -12,6 +13,7 @@ const SUGGESTIONS = 4;
 const SHOWN = 40;
 const SCRIPTED_MS = 180000;
 const ATTEND_MS = 4000;
+const IDLE_MS = 60000;
 
 export function createConversations({ state, net, explain }) {
   const threads = new Map();
@@ -61,17 +63,15 @@ export function createConversations({ state, net, explain }) {
     },
     event(e) {
       if (e.type === "task") return noteDeed(e);
-      if (e.type !== "say" || e.to !== "player") return;
+      if (e.type !== "say" || e.to !== "player" || e.greeting) return;
       const thread = threadOf(e.from);
-      if (!e.greeting) {
-        settle(thread);
-        thread.answeredAt = performance.now();
-        setTimeout(() => noteBelief(e.from, thread), 1200);
-      }
+      settle(thread);
+      thread.answeredAt = performance.now();
+      setTimeout(() => noteBelief(e.from, thread), 1200);
       thread.lines.push({ text: e.text, tone: e.tone });
       if (e.scripted && performance.now() - warnedAt > SCRIPTED_MS) {
-        warnedAt = performance.now();
-        thread.lines.push({ aside: t(`talk.scripted.${e.scripted}`), glyph: "minds" });
+        warnedAt = e.scripted === "offline" ? Infinity : performance.now();
+        thread.lines.push({ aside: t(`talk.scripted.${e.scripted}`), glyph: "minds", capped: e.scripted === "budget" });
       }
       changed(e.from);
     },
@@ -81,7 +81,7 @@ export function createConversations({ state, net, explain }) {
       thread.recalled = true;
       try {
         const { events } = await net.history({ types: ["say", "playerSay"], limit: 400 });
-        const past = events.map((e) => e.data).filter((e) => (e.type === "playerSay" ? e.to === id : e.from === id && e.to === "player"));
+        const past = events.map((e) => e.data).filter((e) => (e.type === "playerSay" ? e.to === id : e.from === id && e.to === "player" && !e.greeting));
         const known = thread.lines.length;
         if (past.length <= known) return;
         thread.lines = past.slice(-30).map((e) => ({ mine: e.type === "playerSay", text: e.text, tone: e.tone }));
@@ -131,7 +131,7 @@ function suggestionsFor(c, { inPerson, spoken, state }) {
   return [...new Set(pool)].filter((line) => !spoken.has(line)).slice(0, SUGGESTIONS);
 }
 
-export function createDialogue({ id, state, conversations, speak, attend, onclose, inPerson }) {
+export function createDialogue({ id, state, conversations, speak, attend, onclose, oncap, inPerson }) {
   const citizen = () => state.citizens.get(id);
   const { name } = citizen();
   const short = name.split(" ")[0];
@@ -160,18 +160,23 @@ export function createDialogue({ id, state, conversations, speak, attend, onclos
   }
 
   let attendedAt = -Infinity;
+  let activeAt = performance.now();
   function hold() {
     if (performance.now() - attendedAt < ATTEND_MS || conversations.threadOf(id).waiting) return;
     attendedAt = performance.now();
     attend(id);
   }
+  const stir = () => (activeAt = performance.now());
+  const stay = () => performance.now() - activeAt < IDLE_MS && !conversations.threadOf(id).waiting && attend(id, true);
+  const vigil = inPerson ? setInterval(stay, ATTEND_MS) : 0;
   input.addEventListener("input", hold);
+  for (const kind of ["pointermove", "pointerdown", "keydown", "wheel"]) node.addEventListener(kind, stir, { passive: true });
   if (inPerson) hold();
 
   const bubbles = new Map();
-  const hush = h("p.aside", {}, t(inPerson ? "talk.empty.near" : "talk.empty"));
+  const hush = h("p.aside");
   const thinking = h("p.waiting", {}, icon("need", { size: 22 }), t("talk.waiting", { name: short }));
-  const bubbleOf = (line) => (line.aside ? h("p.aside", {}, line.glyph && icon(line.glyph, { size: 17 }), line.aside) : h("p.said", { class: line.mine ? "mine" : line.tone ?? "" }, h("span.sr", {}, `${line.mine ? t("talk.you") : name}: `), line.text));
+  const bubbleOf = (line) => (line.aside ? h("p.aside", {}, line.glyph && icon(line.glyph, { size: 17 }), line.aside, line.capped && h("button.btn", { type: "button", onclick: oncap }, t("cap.change"))) : h("p.said", { class: line.mine ? "mine" : line.tone ?? "" }, h("span.sr", {}, `${line.mine ? t("talk.you") : name}: `), line.text));
 
   let offered = "";
   function renderQuick(lines, waiting) {
@@ -218,12 +223,18 @@ export function createDialogue({ id, state, conversations, speak, attend, onclos
       fill(frame, portrait(c, { size: 86 }));
     }
     setText(doing, troubleOf(c)?.text ?? tEnum("mood", Math.min(4, Math.max(0, Math.floor((c.mood ?? 0.5) * 5)))));
-    setText(sense, c.react && c.react !== "ignore" ? t(`react.${c.react}`) : t(inPerson ? "talk.near" : "talk.sky"));
+    const { avatar } = state;
+    const gone = inPerson && avatar?.active && Math.hypot(c.x - avatar.x, c.y - avatar.y) > (AVATAR_FORMS[avatar.form] ?? AVATAR_FORMS.human).reach + 1;
+    setText(hush, t(gone ? "talk.empty.gone" : inPerson ? "talk.empty.near" : "talk.empty"));
+    setText(sense, gone ? t("talk.left") : c.react && c.react !== "ignore" ? t(`react.${c.react}`) : t(inPerson ? "talk.near" : "talk.sky"));
   }
 
   const offs = [conversations.onChange((who) => who === id && render()), state.on("tick", renderSitter)];
   render();
   renderSitter();
   conversations.recall(id);
-  return { id, node, focus: () => (isTouch() ? log : input).focus({ preventScroll: true }), dispose: () => offs.forEach((off) => off()) };
+  return { id, node, focus: () => (isTouch() ? log : input).focus({ preventScroll: true }), dispose() {
+    clearInterval(vigil);
+    offs.forEach((off) => off());
+  } };
 }

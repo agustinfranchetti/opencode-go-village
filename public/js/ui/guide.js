@@ -7,6 +7,8 @@ const LOOK_MS = 80;
 const PATIENCE_MS = 75000;
 const FLIGHT_MS = 5000;
 const RESPITE_MS = 12000;
+const GLANCE_MS = 400;
+const HIDDEN_MS = 2000;
 
 export function createGuide({ state, view, busy, onmeet, onend }) {
   const done = { talk: false };
@@ -18,6 +20,8 @@ export function createGuide({ state, view, busy, onmeet, onend }) {
   let star = null;
   let chosenAt = 0;
   let alone = 0;
+  let glancedAt = 0;
+  let seenAt = performance.now();
   let since = performance.now();
 
   const steps = {
@@ -31,13 +35,27 @@ export function createGuide({ state, view, busy, onmeet, onend }) {
     return p?.visible && p.x > 100 && p.x < innerWidth - 100 && p.y > Math.max(130, node.getBoundingClientRect().bottom + 44) && p.y < innerHeight - 190 ? p : null;
   }
 
+  const unseen = () => performance.now() - seenAt > HIDDEN_MS;
+
+  function glance() {
+    if (!star || performance.now() - glancedAt < GLANCE_MS) return;
+    glancedAt = performance.now();
+    if (star.alive !== false && !star.inside && !view.hides?.(star.id)) seenAt = glancedAt;
+  }
+
   function choose() {
-    if (star && star.alive !== false && !star.inside && (onScreen(star) || performance.now() - chosenAt < FLIGHT_MS)) return star;
-    const people = state.living().filter((c) => !c.inside);
+    glance();
+    const lost = star?.sleeping || unseen();
+    if (star && star.alive !== false && !star.inside && !lost && (onScreen(star) || performance.now() - chosenAt < FLIGHT_MS)) return star;
+    if (lost && performance.now() - chosenAt < FLIGHT_MS) return star;
+    const outside = state.living().filter((c) => !c.inside);
+    const awake = outside.filter((c) => !c.sleeping);
+    const people = awake.length ? awake : outside;
     const open = inTheOpen(state);
     const mid = { x: innerWidth / 2, y: innerHeight * 0.45 };
-    const near = people.map((c) => [c, onScreen(c)]).filter(([, p]) => p).sort(([c, a], [d, b]) => Number(open(d)) - Number(open(c)) || Math.hypot(a.x - mid.x, a.y - mid.y) - Math.hypot(b.x - mid.x, b.y - mid.y));
-    return near[0]?.[0] ?? (star?.alive ? star : null) ?? people[0] ?? state.living()[0];
+    const shown = people.map((c) => [c, onScreen(c)]).filter(([c, p]) => p && !view.hides?.(c.id));
+    const near = shown.sort(([c, a], [d, b]) => Number(open(d)) - Number(open(c)) || Math.hypot(a.x - mid.x, a.y - mid.y) - Math.hypot(b.x - mid.x, b.y - mid.y));
+    return near[0]?.[0] ?? (star?.alive && !star.inside ? star : null) ?? people[0] ?? state.living()[0];
   }
 
   function place(box) {
@@ -65,7 +83,7 @@ export function createGuide({ state, view, busy, onmeet, onend }) {
     if (next !== step || (next === "meet" && star !== previous)) {
       if (next !== step) since = performance.now();
       if (next === "meet" && star !== previous) {
-        chosenAt = performance.now();
+        chosenAt = seenAt = performance.now();
         if (!step) view.focus?.(star.id, 19);
       }
       step = next;
@@ -79,7 +97,7 @@ export function createGuide({ state, view, busy, onmeet, onend }) {
       return place(null);
     }
     if (step === "meet") {
-      const p = onScreen(star);
+      const p = unseen() ? null : onScreen(star);
       place(p ? { x: p.x - 24, y: p.y - 34, w: 48, h: 62, soul: true } : around(`.saint[data-person="${star.id}"]`));
     } else place(around(step === "talk" ? ".card [data-act=talk]" : ".doorway"));
   }

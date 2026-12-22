@@ -3,6 +3,7 @@ import { h } from "./dom.js";
 import { isLive } from "./minds.js";
 
 const CUT_MS = 420;
+const CLOSE_UP = 14;
 const ease = (k) => k * k * (3 - 2 * k);
 const mix = (a, b, k) => a + (b - a) * k;
 
@@ -20,8 +21,14 @@ export function createCinema({ view, shots, calm = false, hint, onend }) {
   let ended = false;
   let cutTimer = 0;
 
+  function unblocked({ from, to }) {
+    const { yaw, tilt } = view.vantage?.(to) ?? to;
+    return { from: { ...from, yaw: from.yaw + yaw - to.yaw, tilt: from.tilt + tilt - to.tilt }, to: { ...to, yaw, tilt } };
+  }
+
   function begin(next) {
-    shot = next;
+    shot = next.pose?.to.distance < CLOSE_UP ? { ...next, pose: unblocked(next.pose) } : next;
+    next = shot;
     startedAt = performance.now();
     const { eyes, follow, focus, pose } = shot;
     if (eyes) view.setMode({ eyes });
@@ -104,14 +111,18 @@ export function* openingShots({ state, calm }) {
   const center = state.world.center ?? { x: state.world.size / 2, y: state.world.size / 2 };
   const heart = { x: center.x, z: center.y };
   const people = state.living();
-  const seen = inTheOpen(state);
-  const cast = [...people].filter(outdoors).sort((a, b) => Number(seen(b)) - Number(seen(a)) || Number(Boolean(b.thought)) - Number(Boolean(a.thought)) || Number(Boolean(b.talkingTo)) - Number(Boolean(a.talkingTo)));
   yield {
     ms: 6500, title: t("opening.valley.title", { n: people.length }), text: t(isLive(state.minds) ? "opening.valley.text" : "opening.valley.offline"),
     pose: { from: { ...heart, distance: 88, yaw: 1.5, tilt: -0.34 }, to: { ...heart, distance: 44, yaw: 0.72, tilt: -0.24 } },
   };
-  const [first, second] = [cast[0], cast.find((c) => c !== cast[0] && c.thought) ?? cast[1]];
+  const cast = () => {
+    const seen = inTheOpen(state);
+    return state.living().filter(outdoors).sort((a, b) => Number(seen(b)) - Number(seen(a)) || Number(Boolean(b.thought)) - Number(Boolean(a.thought)) || Number(Boolean(b.talkingTo)) - Number(Boolean(a.talkingTo)));
+  };
+  const [first] = cast();
   if (first) yield { ms: 5200, focus: first.id, distance: 4.4, title: first.name, text: dreamOf(first) ? t("opening.wants", { goal: dreamOf(first) }) : first.trait };
+  const others = cast().filter((c) => c.id !== first?.id);
+  const second = others.find((c) => c.thought) ?? others[0];
   if (second) yield { ms: 5200, focus: second.id, distance: 4.4, title: second.name, text: second.thought ? t("opening.thinks", { thought: second.thought }) : dreamOf(second) ? t("opening.wants", { goal: dreamOf(second) }) : second.trait };
   const known = people.some((c) => c.belief?.divine || (c.belief?.seen ?? 0) > 1);
   yield {

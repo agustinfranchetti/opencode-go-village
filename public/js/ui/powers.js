@@ -31,15 +31,19 @@ const amount = (ctx, key, { min, max, step, label, format }) =>
 
 function textForm(ctx, { key = "text", label, maxlength = 300, extra }) {
   const input = h("input.field.grow", { type: "text", maxlength, "aria-label": label, placeholder: label, value: ctx.params[key] ?? "" });
+  const send = h("button.btn.gold", { type: "submit" }, t("tool.apply"));
   return h("form.row", {
     onsubmit: (event) => {
       event.preventDefault();
       if (!input.value.trim()) return input.focus();
+      if (send.disabled) return;
+      send.disabled = true;
       ctx.apply({ [key]: input.value.trim() }).then((ok) => {
+        send.disabled = false;
         if (ok) input.value = "";
       });
     },
-  }, input, extra, h("button.btn.gold", { type: "submit" }, t("tool.apply")));
+  }, input, extra, send);
 }
 
 const REACH = 1.7;
@@ -239,7 +243,7 @@ export const TOOLS = {
   law: {
     controls(ctx) {
       const effect = h("select.field.grow", { "aria-label": t("tool.effect"), onchange: (e) => ctx.set({ effect: e.target.value || undefined }) },
-        h("option", { value: "" }, t("tool.noEffect")), Object.keys(LAW_EFFECTS).map((id) => h("option", { value: id }, t(`effect.${id}`))));
+        h("option", { value: "" }, t("tool.readEffect")), h("option", { value: "none" }, t("tool.noEffect")), Object.keys(LAW_EFFECTS).map((id) => h("option", { value: id }, t(`effect.${id}`))));
       return textForm(ctx, { label: t("tool.text"), maxlength: 160, extra: effect });
     },
   },

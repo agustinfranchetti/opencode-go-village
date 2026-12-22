@@ -1,9 +1,11 @@
+import { DAY_SECONDS } from "../shared/content.js";
 import { feelingsNow } from "./feelings.js";
 import { sentence, theName } from "./grammar.js";
 import { firstName, nameOf } from "./text.js";
 
 const OWN_MEMORY = 10;
 const VILLAGE_MEMORY = 48;
+const CALM_AGAIN = DAY_SECONDS * 0.75;
 
 const HEART = {
   grief: [["Hoy iba a contarle algo a {name}. Me acordé tarde.", "{name} se hubiera reído de esto.", "Sigo guardándole lugar a {name} junto al fuego."], ["I was about to tell {name} something. I remembered too late.", "{name} would have laughed at this.", "I still save {name} a place by the fire."]],
@@ -103,12 +105,13 @@ function sourcesOf(sim, c) {
     const feeling = c.feelings.find((entry) => entry.key === f.key && entry.about === f.about);
     add(2 + Math.abs(f.amount) * 14, HEART[f.key], feeling?.vars);
   }
-  if (c.childhood || c.age < 14) add(6, PLAIN.child);
+  const shaken = (sim.fate.state.wrathUntil ?? 0) - sim.time > CALM_AGAIN;
+  if (c.childhood || c.age < 14) add(shaken ? 1 : 6, PLAIN.child);
   const { kind, params } = c.task ?? {};
   add(2.4, WORK[kind === "gather" ? `gather:${params.item}` : kind]);
-  add(1.4, HOUR[sim.isNight ? "night" : sim.hour < 8.5 ? "dawn" : sim.hour > 12 && sim.hour < 14 ? "noon" : sim.hour > 17.5 ? "dusk" : null]);
-  add(2.2, WEATHER[climate.weather]);
-  add(climate.season === "winter" ? 1.5 : 0.7, WEATHER[climate.season]);
+  add(shaken ? 0 : 1.4, HOUR[sim.isNight ? "night" : sim.hour < 8.5 ? "dawn" : sim.hour > 12 && sim.hour < 14 ? "noon" : sim.hour > 17.5 ? "dusk" : null]);
+  add(shaken ? 0 : 2.2, WEATHER[climate.weather]);
+  add(shaken ? 0 : climate.season === "winter" ? 1.5 : 0.7, WEATHER[climate.season]);
   const bonds = Object.entries(c.relations).map(([id, relation]) => [sim.citizen(id), relation.affinity ?? 0]).filter(([other]) => other?.alive && !other.cradle).sort((a, b) => b[1] - a[1]);
   if (bonds[0]?.[1] > 0.35) add(1.3, PEOPLE.liked, { name: firstName(bonds[0][0].name) });
   if (bonds.at(-1)?.[1] < -0.2) add(1.5, PEOPLE.disliked, { name: firstName(bonds.at(-1)[0].name) });
@@ -118,7 +121,7 @@ function sourcesOf(sim, c) {
   if (c.goal && c.age >= 14) add(1, PEOPLE.dream, dreamOf(c.goal));
   if (c.belief.faith > 0.5) add(1, PEOPLE.faith);
   if (c.belief.fear > 0.45) add(2, PEOPLE.dread);
-  add(c.mood > 0.55 ? 1.1 : 0.2, PLAIN.good);
+  add(shaken ? 0 : c.mood > 0.55 ? 1.1 : 0.2, PLAIN.good);
   add(c.mood < 0.42 ? 1.6 : 0, PLAIN.low);
   return out;
 }

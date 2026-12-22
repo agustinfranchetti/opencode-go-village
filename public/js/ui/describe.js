@@ -37,13 +37,23 @@ const TALE_ICONS = {
 
 export const taleText = (e) => e.texts?.[getLanguage()] ?? e.text ?? "";
 
+const PLACE_WORDS = [
+  [/^(campo|jardín|taller|almacén|pozo|mercado|huerto|templo|molino|granero|santuario)\s/i, "el"],
+  [/^(huerta|plaza|capilla|posada|panadería|torre|fogata|casa|cocina|escuela|taberna|granja|estatua|iglesia)\s/i, "la"],
+];
+const crowdName = (kind) => (has(`many.${kind}`) ? t(`many.${kind}`) : tEnum(has(`node.${kind}.many`) ? "node" : "animal", `${kind}.many`)).toLowerCase();
+export const some = (kind, count) => (count > 1 ? `${count} ${crowdName(kind)}` : t(`one.${kind}`));
+
 export function thing(kind, name) {
   const generic = has(`saga.the.${kind}`) ? t(`saga.the.${kind}`) : tEnum("building", kind, name).toLowerCase();
   const plain = name?.toLowerCase();
   if (!name || Object.values(DICTIONARIES).some((words) => [words[`building.${kind}`], words[`saga.the.${kind}`]].some((word) => word?.toLowerCase() === plain))) return generic;
   if (/^(el|la|los|las|the)\s/i.test(name)) return name[0].toLowerCase() + name.slice(1);
   const bare = tEnum("building", kind, "").toLowerCase();
-  return bare && plain.startsWith(bare) ? `${generic}${name.slice(bare.length)}` : `${generic} ${name}`;
+  if (bare && plain.startsWith(bare)) return `${generic}${name.slice(bare.length)}`;
+  const article = PLACE_WORDS.find(([pattern]) => pattern.test(name))?.[1];
+  if (article) return `${article} ${name[0].toLowerCase()}${name.slice(1)}`;
+  return name.includes(",") ? `${generic} «${name}»` : `${generic} ${name}`;
 }
 
 export function createDescriber({ state, onPerson }) {
@@ -57,9 +67,9 @@ export function createDescriber({ state, onPerson }) {
   const item = (id) => tEnum("item", id);
   const buildingName = (kind, name) => capitalize(name || tEnum("building", kind));
   const animal = (kind) => tEnum("animal", kind);
-  const names = (ids = []) => {
+  const names = (ids = [], everyone = ids.length > 4 && ids.length >= state.living().length - 1) => {
     const list = ids.map((id) => state.nameOf(id)).filter(Boolean);
-    if (list.length > 4 && list.length >= state.living().length - 1) return t("deed.everyone");
+    if (list.length && everyone) return t("deed.everyone");
     if (list.length > 3) return `${list.slice(0, 3).join(", ")} ${t("deed.and")} ${t("deed.more", { n: list.length - 3 })}`;
     return list.length > 1 ? `${list.slice(0, -1).join(", ")} ${and(list.at(-1))} ${list.at(-1)}` : list[0] ?? "";
   };
@@ -71,18 +81,31 @@ export function createDescriber({ state, onPerson }) {
     return [lost && t(lost > 1 ? "deed.lost.many" : "deed.lost", { n: lost }), hurt && t(hurt > 1 ? "deed.hurt.many" : "deed.hurt", { n: hurt })].filter(Boolean).map((text) => `, ${text}`).join("");
   }
 
+  const many = (key, count) => (count > 1 ? `${key}.many` : key);
+
+  function deeds(results) {
+    const done = results.filter((r) => r.ok);
+    const alike = (r) => (r.power === "build" && !r.relocated && !r.params?.name ? done.filter((o) => o.power === "build" && !o.relocated && !o.params?.name && o.params?.kind === r.params.kind) : [r]);
+    return done.filter((r) => alike(r)[0] === r).map((r) => (alike(r).length > 1 ? t("deed.build.many", { what: some(r.params.kind, alike(r).length) }) : deed(r.power, r.params, r)));
+  }
+
   function deed(power, params = {}, result = {}) {
     const affected = result.affected ?? [];
     switch (power) {
-      case "spawn_villager": return t("deed.spawn_villager", { name: (params.names ?? [params.name]).filter(Boolean).join(", ") });
-      case "spawn_animal": return t("deed.spawn_animal", { count: params.count, what: tEnum("animal", params.count === 1 ? params.species : `${params.species}.many`).toLowerCase() });
-      case "plant": return t("deed.plant", { count: params.count, what: tEnum("node", params.count === 1 ? params.node : `${params.node}.many`).toLowerCase() });
+      case "spawn_villager": {
+        const list = (params.names ?? [params.name]).filter(Boolean);
+        return t(many("deed.spawn_villager", list.length), { name: list.length > 1 ? `${list.slice(0, -1).join(", ")} ${and(list.at(-1))} ${list.at(-1)}` : list[0] ?? t("ev.someone") });
+      }
+      case "spawn_animal": return t(many("deed.spawn_animal", params.count), { what: some(params.species, params.count) });
+      case "plant": return t(many("deed.plant", params.count), { what: some(params.node, params.count) });
       case "terraform": return t(`deed.terraform.${params.mode}`) + aftermath(result);
       case "build": return t(result.relocated ? "deed.build.moved" : "deed.build", { what: thing(params.kind, params.name) });
       case "finish_building": return t("deed.finish_building", { what: params.kind ? thing(params.kind, params.name) : `${params.count ?? ""}` });
       case "destroy": {
-        const what = params.kind ? thing(params.kind, params.name) : has(`node.${params.target}`) ? t(`node.${params.target}`) : has(`animal.${params.target}`) ? animal(params.target) : t("deed.destroy.some");
-        return t("deed.destroy", { what });
+        const known = params.kind || has(`one.${params.target}`);
+        const count = known ? params.count ?? 1 : 1;
+        const what = params.kind ? (count > 1 ? some(params.kind, count) : thing(params.kind, params.name)) : known ? some(params.target, count) : t("deed.destroy.some");
+        return t(params.fire ? (result.by && result.by !== "player" ? "deed.burn.rival" : "deed.burn") : many("deed.destroy", count), { what });
       }
       case "lightning": return (result.hitCitizens?.length ? t("deed.lightning.hit", { names: names(result.hitCitizens) }) : t("deed.lightning")) + aftermath(result);
       case "meteor": return (result.killed?.length ? t("deed.meteor.hit", { names: names(result.killed) }) : t("deed.meteor")) + aftermath(result);
@@ -94,8 +117,10 @@ export function createDescriber({ state, onPerson }) {
       case "need": return t(params.amount < 0 ? "deed.need.less" : params.need === "all" ? "deed.need.all" : "deed.need", { what: tEnum("need", params.need).toLowerCase(), names: targetNames(params, affected) });
       case "bond": return t("deed.bond", { names: names([params.a, params.b].filter(Boolean)) || targetNames(params, affected) });
       case "law": case "repeal": case "omen": return t(`deed.${power}`, { text: params.text ?? "" });
-      case "heal": case "kill": case "revive": case "move": case "whisper": case "command": case "persona":
-        return t(power === "kill" && affected.length > 1 ? "deed.kill.many" : `deed.${power}`, { names: targetNames(params, affected) });
+      case "heal": case "kill": case "revive": case "move": case "whisper": case "command": case "persona": {
+        const whom = power === "kill" ? names(affected, params.citizen === "all") || targetNames(params, affected) : targetNames(params, affected);
+        return t(power === "kill" && affected.length > 1 && whom !== t("deed.everyone") ? "deed.kill.many" : `deed.${power}`, { names: whom });
+      }
       default: return tEnum("power", power);
     }
   }
@@ -133,6 +158,7 @@ export function createDescriber({ state, onPerson }) {
       case "law": case "rejected": case "repealed": return tParts(`ev.${e.type}`, { text: e.text });
       case "power": {
         const what = deed(e.power, e.params, e);
+        if (e.params?.fire) return e.by === "player" ? [capitalize(what)] : [h("strong", {}, e.byName || t("rival.title")), ` ${what}`];
         return e.by === "player" ? tParts("ev.power", { what }) : tParts("ev.powerRival", { by: h("strong", {}, e.byName || t("rival.title")), what });
       }
       case "rival": return tParts("ev.rival", { text: e.text });
@@ -155,7 +181,7 @@ export function createDescriber({ state, onPerson }) {
   const isKnown = (e) => FEED_TYPES.has(e.type) || (!UNSAID.has(e.type) && Boolean(e.text));
 
   return {
-    parts, person, linked, deed, failure, names, buildingName,
+    parts, person, linked, deed, deeds, failure, names, buildingName,
     icon: (e) => (e.type === "tale" ? TALE_ICONS[e.kind] ?? "book" : e.type === "power" && HARMFUL.has(e.power) ? "wrath" : ICONS[e.type] ?? "light"),
     tone(e) {
       if (e.type === "tale") return e.tone;

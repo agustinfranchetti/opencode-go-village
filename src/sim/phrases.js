@@ -262,7 +262,7 @@ const PLAYER = {
     helped: ["¡Gracias por la mano!", "Con ayuda así terminamos hoy."],
     danced: ["¡Vamos, a bailar!", "¡Esto es lo que hacía falta!"],
     shouted: ["¿Qué fue eso?", "¡Te oímos!"],
-    awake: ["¿Eh? Estaba durmiendo... Decime."],
+    awake: ["¿Eh? Estaba durmiendo... Decime.", "¿Quién...? Ah. Te escucho.", "Mmm... ya me levanto.", "Qué susto. Estaba en lo mejor del sueño.", "Pará, que abro un ojo. Listo."],
   },
   en: {
     greetGod: ["My god... I did not expect you to speak to me.", "I hear you, and my hands are shaking.", "Welcome to our village, being of the sky."],
@@ -318,7 +318,7 @@ const PLAYER = {
     helped: ["Thanks for the hand!", "With help like this we finish today."],
     danced: ["Come on, let us dance!", "This is just what we needed!"],
     shouted: ["What was that?", "We hear you!"],
-    awake: ["Huh? I was asleep... Tell me."],
+    awake: ["Huh? I was asleep... Tell me.", "Who...? Oh. I am listening.", "Mmm... I am getting up.", "You scared me. It was a good dream.", "Wait, let me open one eye. There."],
   },
 };
 

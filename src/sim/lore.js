@@ -43,7 +43,7 @@ const TALES = {
   meteor: ["blood",
     (v) => `${v.by ? `${v.by} arrojó una roca de fuego` : "Una roca de fuego cayó"} ${v.splash ? "al agua" : "del cielo"}.${v.ruins?.length ? ` No quedó nada en pie: ${list.es(v.ruins.map((name) => theName("es", name)))}.` : ""}${v.victims?.length ? ` ${v.victims.length > 1 ? "Murieron" : "Murió"} ${list.es(v.victims)}.` : ""}`,
     (v) => `${v.by ? `${v.by} hurled a rock of fire` : "A rock of fire fell"} ${v.splash ? "into the water" : "from the sky"}.${v.ruins?.length ? ` Nothing is left of ${list.en(v.ruins.map((name) => theName("en", name)))}.` : ""}${v.victims?.length ? ` ${list.en(v.victims)} died.` : ""}`],
-  fire: ["blood", (v) => `¡Fuego en ${v.building}! ${v.source}`, (v) => `Fire at ${v.building}! ${v.source}`],
+  fire: ["blood", (v) => `¡Fuego en ${v.building}! ${wordOf("es", v.source)}`, (v) => `Fire at ${v.building}! ${wordOf("en", v.source)}`],
   fireSpread: ["blood", (v) => `El fuego saltó a ${v.building}.`, (v) => `The fire jumped to ${v.building}.`],
   fireOut: ["gold", (v) => (v.names.length ? `${list.es(v.names)} ${v.names.length > 1 ? "apagaron" : "apagó"} el incendio de ${v.building} a baldazos.` : `La lluvia apagó el incendio de ${v.building}.`), (v) => (v.names.length ? `${list.en(v.names)} put out the fire at ${v.building}, bucket by bucket.` : `The rain put out the fire at ${v.building}.`)],
   fireLost: ["blood", (v) => `${v.building} quedó en cenizas.`, (v) => `${v.building} burned to ashes.`],
@@ -253,6 +253,7 @@ const LINES = {
 const WORDS = {
   hearth: ["Se escapó una chispa del fogón.", "A spark escaped from the hearth."],
   bolt: ["Le cayó un rayo.", "Lightning struck it."],
+  god: ["Prendió de la nada: fue la mano de un dios.", "It lit out of nowhere: the hand of a god."],
   dry: ["Con esta sequía, alcanza con una chispa.", "In this drought a single spark is enough."],
   chimney: ["Tanto calentar la casa, prendió la chimenea.", "All that heating set the chimney alight."],
   thefire: ["el incendio", "the fire"],
@@ -303,10 +304,17 @@ export const taleTexts = (kind, vars = {}) => ({ es: tidy(TALES[kind][1](placed(
 export const feelingOf = (key) => ({ amount: FEELINGS[key][0], days: FEELINGS[key][1] });
 export const feelingText = (language, key, vars = {}) => joinWords(FEELINGS[key][2 + at(language)](vars.what ? { ...vars, what: theName(language, vars.what) } : vars));
 export const memoryText = (language, key, vars = {}) => sentence(say(MEMORIES[key][at(language)], placed(language, vars)));
-export const wordOf = (language, key) => WORDS[key][at(language)];
+export const wordOf = (language, key) => WORDS[key]?.[at(language)] ?? key ?? "";
 export const taskText = (language, key, vars = {}) => joinWords(say(TASKS[key][at(language)], placed(language, vars)));
 export const spokenLine = (rng, language, key, vars = {}) => tidy(fill(rng.pick(LINES[key][at(language)]), placed(language, vars)));
-export const pleaLine = (rng, language, key, vars = {}) => tidy(fill(rng.pick(PRAYERS[key][at(language)]), placed(language, vars)));
+export function pleaLine(rng, language, key, vars = {}, used = []) {
+  const lines = PRAYERS[key][at(language)];
+  const fresh = lines.filter((line) => !used.includes(line));
+  const line = fresh.length ? rng.pick(fresh) : lines.toSorted((a, b) => used.lastIndexOf(a) - used.lastIndexOf(b))[0];
+  used.push(line);
+  if (used.length > 40) used.shift();
+  return tidy(fill(line, placed(language, vars)));
+}
 export const beastName = (language, id) => beast[language === "en" ? "en" : "es"][id] ?? nameOf(language, "animals", id);
 
 const tidy = (text) => sentence(text).replace(/([.!?¡¿] )(\p{Ll})/gu, (_, stop, letter) => stop + letter.toUpperCase());

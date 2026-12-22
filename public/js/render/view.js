@@ -161,14 +161,12 @@ export function createView(container, options = {}) {
 
   const obstructs = (x, y, z) => world?.buildings.obstructs(x, y, z) ?? false;
 
-  const veils = (x, y, z) => {
-    if (obstructs(x, y, z)) return true;
-    for (const { node, kind, goal } of world?.nodes.records.values() ?? []) {
-      if (kind !== "tree" || !node || goal <= 0.3 || Math.abs(node.x + 0.5 - x) > 1.3 || Math.abs(node.y + 0.5 - z) > 1.3) continue;
-      const above = y - Math.max(0, world.field.heightAt(node.x + 0.5, node.y + 0.5));
-      if (above > 0.6 && above < 3.9) return true;
-    }
-    return false;
+  const screens = (x, z, reach, except = null) => {
+    if (!world) return () => false;
+    const crowd = except ? state.citizens.filter((c) => c.id !== except && !c.inside && c.alive !== false).map((c) => poseOf(c.id)).filter((p) => p && Math.hypot(p.x - x, p.y - z) < Math.min(reach, 4)).map((p) => ({ x: p.x, y: p.y, base: p.height, size: p.size ?? 1 })) : [];
+    const people = (px, py, pz) => crowd.some((p) => py < p.base + 1.15 * p.size && Math.hypot(px - p.x, pz - p.y) < 0.27 * p.size);
+    const [walls, trees] = [world.buildings.screens(x, z, reach), world.nodes.screens(x, z, reach)];
+    return (px, py, pz) => people(px, py, pz) || walls(px, py, pz) || trees(px, py, pz);
   };
 
   const rig = createCameraRig({
@@ -176,7 +174,7 @@ export function createView(container, options = {}) {
     element: canvas,
     getField: () => world?.field,
     obstructs,
-    veils,
+    screens,
     poseOf,
     avatarPose,
     emit: (name, payload) => (name === "mode" ? setMode(payload) : emit(name, payload)),
@@ -519,13 +517,13 @@ export function createView(container, options = {}) {
     updateGrab(dt);
 
     const focus = rig.focus;
-    if (world) world.buildings.veil(camera.position, rig.subject);
+    if (world) world.buildings.veil(camera.position, rig.subject, rig.kind === "god" ? 0.8 : 1.02);
     state.focus.copy(focus);
     env.uFocus.value.copy(focus);
     const close = rig.kind === "god" ? clamp(rig.distance * 0.1, 0.7, 2.4) : 1.15;
     const sight = env.uSight.value;
     sight.x = damp(sight.x, close, 5, dt);
-    sight.y = damp(sight.y, rig.kind === "follow" || (rig.kind === "avatar" && !rig.firstPerson) ? Math.max(1, rig.bulk) : 0, 4, dt);
+    sight.y = damp(sight.y, rig.peers || rig.kind === "follow" || (rig.kind === "avatar" && !rig.firstPerson) ? Math.max(1, rig.bulk) : 0, 4, dt);
     sight.z = damp(sight.z, rig.kind === "god" ? 3 : 0, 5, dt);
     const span = clamp(rig.distance * 0.85 + 7, 13, 58);
     sky.update(dt, { hour: hourShown, season: state.season, weather: state.weather, focus, span });
@@ -794,9 +792,14 @@ export function createView(container, options = {}) {
       return true;
     },
     face: (id) => rig.faceTo(id),
-    frame({ left = 0, right = 0, top = 0, bottom = 0 }) {
+    hides: (id) => rig.hides(id) > 0.6,
+    vantage: ({ x, z, distance, yaw, tilt }) => (world ? rig.vantage({ x, z, distance, yaw, tilt }) : { yaw, tilt }),
+    keepClear(find) {
+      state.walls = find;
+    },
+    frame({ left = 0, right = 0, top = 0, bottom = 0, headroom = 0 }) {
       state.insets = { left, right, top, bottom };
-      rig.frame((left - right) / 2, (top - bottom) / 2);
+      rig.frame((left - right) / 2, (top + headroom - bottom) / 2);
     },
     select(id) {
       state.selectedId = id ?? null;

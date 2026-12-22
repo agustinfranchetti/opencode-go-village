@@ -140,6 +140,7 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
   let width = container.clientWidth || 1;
   let height = container.clientHeight || 1;
   let enabled = true;
+  let walls = [];
 
   const voiceOf = (id) => {
     if (!voices.has(id)) voices.set(id, new Voice(id, layer));
@@ -237,6 +238,7 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
       width = container.clientWidth || width;
       height = container.clientHeight || height;
     }
+    if (frame % 8 === 1) walls = state.walls?.() ?? [];
     put(layer, "near", near ? "1" : "");
     if (!enabled) return;
     const limits = LIMITS[near ? "near" : "god"];
@@ -265,7 +267,7 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
     const allow = (what, wanted) => wanted && used[what] < Math.ceil(limits[what] * thrift) && Boolean(++used[what]);
     const visible = [];
     const faces = [];
-    for (const { voice, place } of entries) if (place.face > 9 && faces.length < 14 && !voice.hiddenBehind) faces.push({ owner: voice.id, x: place.x, y: place.y + place.drop - place.face * 0.25, r: place.face });
+    for (const { voice, place, chosen } of entries) if (place.face > 9 && faces.length < 14 && !voice.hiddenBehind) faces.push({ owner: voice.id, firm: chosen, x: place.x, y: place.y + place.drop - place.face * 0.25, r: place.face });
     for (const entry of entries) {
       const { voice, place, tick, chosen, pointed, speaks } = entry;
       const special = chosen || pointed;
@@ -288,7 +290,7 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
       const x = clamp(place.x, west, Math.max(west, width - right - half - 8));
       visible.push({ entry, scale, box: { x, y: Math.max(place.y, top + h * scale + 8), w: w * scale, h: h * scale, still: !line, owner: voice.id }, z: Math.round(1000 - Math.min(d, 90) * 10 + (special ? 1000 : 0)) });
     }
-    const laid = settle(visible.map((v) => v.box), { left, width: width - right, top: top + 6, faces, reach: near ? 210 : 130 });
+    const laid = settle(visible.map((v) => v.box), { left, width: width - right, top: top + 6, faces, walls, reach: near ? 210 : 130 });
     visible.forEach(({ entry, scale, box, z }, i) => {
       const { voice } = entry;
       const { dx, shift, fits } = laid[i];
@@ -301,7 +303,7 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
       voice.root.style.transform = `translate3d(${(box.x + voice.slide).toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
       if (voice.z !== z) voice.root.style.zIndex = voice.z = z;
       const run = Math.hypot(voice.slide, voice.shift);
-      const stem = run > 11 && voice.shown.line && Math.abs(voice.slide) < Math.abs(voice.shift) * 1.3 ? Math.round((run - 3) / scale) : 0;
+      const stem = voice.shift > 0 && run > 11 && voice.shown.line && Math.abs(voice.slide) < Math.abs(voice.shift) * 1.3 ? Math.round((run - 3) / scale) : 0;
       const lean = stem ? Math.round((Math.atan2(voice.slide, voice.shift) * 180) / Math.PI) : 0;
       if (voice.stemLength !== stem || voice.lean !== lean) {
         Object.assign(voice, { stemLength: stem, lean });

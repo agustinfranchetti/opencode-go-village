@@ -117,6 +117,33 @@ function bridgeModel(bridge, field) {
 }
 
 const OPEN = new Set(["farm", "garden", "campfire"]);
+const GRAIN = 0.18;
+const cellOf = (x, y, z) => ((Math.round(x / GRAIN) + 256) * 512 + Math.round(y / GRAIN) + 64) * 512 + Math.round(z / GRAIN) + 256;
+
+export function shellOf(geometry) {
+  const { array } = geometry.attributes.position;
+  const { index } = geometry;
+  const shell = new Map();
+  const order = geometry.attributes.aPart;
+  const total = index ? index.count : array.length / 3;
+  const corner = (i) => {
+    const o = (index ? index.array[i] : i) * 3;
+    return [array[o], array[o + 1], array[o + 2]];
+  };
+  for (let i = 0; i < total; i += 3) {
+    const [a, b, c] = [corner(i), corner(i + 1), corner(i + 2)];
+    const turn = order ? order.getY(index ? index.array[i] : i) : 0;
+    const steps = Math.ceil(Math.max(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]), Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2])) / GRAIN) || 1;
+    for (let u = 0; u <= steps; u++) {
+      for (let v = 0; v <= steps - u; v++) {
+        const [p, q] = [u / steps, v / steps];
+        const cell = cellOf(a[0] + (b[0] - a[0]) * p + (c[0] - a[0]) * q, a[1] + (b[1] - a[1]) * p + (c[1] - a[1]) * q, a[2] + (b[2] - a[2]) * p + (c[2] - a[2]) * q);
+        if (!(shell.get(cell) <= turn)) shell.set(cell, turn);
+      }
+    }
+  }
+  return shell;
+}
 
 export function createBuildings(field, { onEmitters }) {
   const group = new Group();
@@ -269,6 +296,16 @@ export function createBuildings(field, { onEmitters }) {
     return rise < 0.52 + room + 0.48 * Math.min(1, inner / (Math.min(b.w, b.h) * 0.5));
   };
 
+  const covers = (r, x, y, z) => {
+    const { x: ox, y: oy, z: oz } = r.root.position;
+    if (y - oy > r.model.height + 0.4) return false;
+    r.shell ??= shellOf(r.model.geometry);
+    const cell = cellOf(x - ox, y - oy, z - oz);
+    if (r.shell.get(cell) <= r.progress) return true;
+    if (!r.site) return false;
+    return (r.site.userData.shell ??= shellOf(r.site.geometry)).has(cell);
+  };
+
   return {
     group,
     records,
@@ -357,15 +394,20 @@ export function createBuildings(field, { onEmitters }) {
       for (const r of records.values()) if (encloses(r, x, y, z, 0)) return true;
       return false;
     },
-    veil(eye, target) {
+    screens(x, z, reach) {
+      const near = [...records.values()].filter(({ b }) => b.kind !== "farm" && Math.max(b.x - x, x - b.x - b.w, b.y - z, z - b.y - b.h) < reach + 0.7);
+      return (px, py, pz) => near.some((r) => px > r.b.x - 0.7 && px < r.b.x + r.b.w + 0.7 && pz > r.b.y - 0.7 && pz < r.b.y + r.b.h + 0.7 && covers(r, px, py, pz));
+    },
+    veil(eye, target, thin = 1.02) {
       for (const r of records.values()) {
         r.veiled = 0;
-        if (!target || OPEN.has(r.b.kind)) continue;
+        if (!target || r.b.kind === "farm") continue;
         const reach = eye.distanceTo(target);
-        for (let d = 0; d < reach - 0.25; d += 0.2) {
+        for (let d = 0; d < reach - 0.25; d += 0.12) {
           const k = d / reach;
-          if (!encloses(r, eye.x + (target.x - eye.x) * k, eye.y + (target.y - eye.y) * k, eye.z + (target.z - eye.z) * k, 0.18)) continue;
-          r.veiled = 1.02;
+          const [x, y, z] = [eye.x + (target.x - eye.x) * k, eye.y + (target.y - eye.y) * k, eye.z + (target.z - eye.z) * k];
+          if (!encloses(r, x, y, z, 0.18) && !covers(r, x, y, z)) continue;
+          r.veiled = thin;
           break;
         }
       }

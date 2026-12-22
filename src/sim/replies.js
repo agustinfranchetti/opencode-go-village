@@ -93,10 +93,25 @@ export function replyLocally(sim, c, original, { voice = false } = {}) {
   }
 }
 
+const calls = new WeakMap();
+
 export function heedCall(sim, c, words) {
+  if (sim.mindFor(c)?.live) {
+    const call = calls.get(sim);
+    if (call?.words === words && call.t === sim.time) call.ids.push(c.id);
+    else calls.set(sim, { words, t: sim.time, ids: [c.id] });
+    return null;
+  }
   if (onlyAsks(words) || c.task?.source === "god" || c.needs.food < CRITICAL_NEED) return null;
   const order = readOrder(sim, words, { subject: c }) ?? (intentOf(fold(words)) === "follow" ? { action: "go", place: "player", seconds: 40 } : null);
   return order && POLITE_ORDERS.has(order.action) && sim.rng.next() < willingness(c) + 0.15 ? order : null;
+}
+
+export function joinCall(sim, words, order) {
+  const call = calls.get(sim);
+  if (!call || !order || call.words !== words || sim.time - call.t > 60) return [];
+  calls.delete(sim);
+  return call.ids.map((id) => sim.citizen(id)).filter((c) => c?.alive && !c.sleeping && !c.conversation && c.task?.source !== "god" && c.needs.food >= CRITICAL_NEED && order.to !== c.id && POLITE_ORDERS.has(order.action) && sim.rng.next() < willingness(c) + 0.15);
 }
 
 function complaint(sim, c, say) {

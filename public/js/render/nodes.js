@@ -52,15 +52,33 @@ function trunk(species, { height, girth, branches, lean = 0.08, seed = 1 }, coar
   return kit.geometry();
 }
 
+const CROWNS = {
+  oakA: [[0, 2.35, 0, 0.92], [0.72, 1.95, 0.2, 0.66], [-0.62, 2.0, 0.42, 0.64], [-0.15, 2.05, -0.72, 0.66], [0.1, 3.0, 0.05, 0.62]],
+  oakB: [[0.05, 2.0, 0, 0.84], [0.6, 2.3, -0.3, 0.6], [-0.66, 1.8, 0.1, 0.6], [0.05, 2.65, 0.2, 0.55]],
+  maple: [[0, 1.95, 0, 0.9], [0.05, 2.75, 0, 0.7], [-0.4, 1.75, 0.45, 0.55], [0.5, 1.7, -0.3, 0.56]],
+  birch: [[0, 2.95, 0, 0.5], [0.12, 2.4, 0.1, 0.58], [-0.18, 1.95, -0.1, 0.5], [0.22, 1.7, -0.22, 0.38], [0, 3.4, 0, 0.32]],
+  cherry: [[0, 1.95, 0, 0.75], [0.75, 1.7, 0.15, 0.6], [-0.7, 1.75, -0.15, 0.6], [0.05, 1.7, 0.72, 0.52], [0, 1.8, -0.7, 0.52]],
+  poplar: [[0, 1.35, 0, 0.42], [0.03, 1.95, 0, 0.5], [-0.02, 2.6, 0.02, 0.48], [0.02, 3.2, 0, 0.4], [0, 3.75, 0, 0.27]],
+};
+const PINES = { pineA: { height: 3.75, radius: 0.95, base: 0.75 }, pineB: { height: 2.95, radius: 0.85, base: 0.55 } };
+const LEAF_REACH = 0.2;
+
+export function inCrown(name, x, y, z) {
+  if (Math.hypot(x, z) < 0.16 && y > 0 && y < 2) return true;
+  const pine = PINES[name];
+  if (pine) return y > pine.base - 0.35 && y < pine.height + 0.2 && Math.hypot(x, z) < pine.radius * Math.max(0, 1 - (y - pine.base + 0.35) / (pine.height - pine.base + 0.35)) + LEAF_REACH;
+  return (CROWNS[name] ?? []).some(([cx, cy, cz, r]) => (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 < (r + LEAF_REACH * 0.7) ** 2);
+}
+
 const ARCHETYPES = {
-  oakA: { species: "oak", tile: "broad", trunk: { height: 2.1, girth: 0.17, branches: 5, seed: 1 }, crown: () => crownGeometry([[0, 2.35, 0, 0.92], [0.72, 1.95, 0.2, 0.66], [-0.62, 2.0, 0.42, 0.64], [-0.15, 2.05, -0.72, 0.66], [0.1, 3.0, 0.05, 0.62]], { density: 21, seed: 5, size: 0.6 }) },
-  oakB: { species: "oak", tile: "broad", trunk: { height: 1.8, girth: 0.16, branches: 4, seed: 4, lean: 0.14 }, crown: () => crownGeometry([[0.05, 2.0, 0, 0.84], [0.6, 2.3, -0.3, 0.6], [-0.66, 1.8, 0.1, 0.6], [0.05, 2.65, 0.2, 0.55]], { density: 22, seed: 9, size: 0.6 }) },
-  maple: { species: "maple", tile: "broad", trunk: { height: 2.0, girth: 0.14, branches: 5, seed: 2 }, crown: () => crownGeometry([[0, 1.95, 0, 0.9], [0.05, 2.75, 0, 0.7], [-0.4, 1.75, 0.45, 0.55], [0.5, 1.7, -0.3, 0.56]], { density: 22, seed: 14, size: 0.56 }) },
-  birch: { species: "birch", tile: "round", trunk: { height: 2.7, girth: 0.085, branches: 6, seed: 3, lean: 0.05 }, crown: () => crownGeometry([[0, 2.95, 0, 0.5], [0.12, 2.4, 0.1, 0.58], [-0.18, 1.95, -0.1, 0.5], [0.22, 1.7, -0.22, 0.38], [0, 3.4, 0, 0.32]], { density: 32, seed: 21, size: 0.46 }) },
-  cherry: { species: "cherry", tile: "blossom", trunk: { height: 1.55, girth: 0.14, branches: 6, seed: 6, lean: 0.2 }, crown: () => crownGeometry([[0, 1.95, 0, 0.75], [0.75, 1.7, 0.15, 0.6], [-0.7, 1.75, -0.15, 0.6], [0.05, 1.7, 0.72, 0.52], [0, 1.8, -0.7, 0.52]], { density: 24, seed: 31, size: 0.55, flatten: 0.8 }) },
-  poplar: { species: "poplar", tile: "round", trunk: { height: 3.3, girth: 0.11, branches: 4, seed: 7, lean: 0.03 }, crown: () => crownGeometry([[0, 1.35, 0, 0.42], [0.03, 1.95, 0, 0.5], [-0.02, 2.6, 0.02, 0.48], [0.02, 3.2, 0, 0.4], [0, 3.75, 0, 0.27]], { density: 38, seed: 41, size: 0.44 }) },
-  pineA: { species: "pine", tile: "needle", trunk: { height: 3.2, girth: 0.13, branches: 0, seed: 8, lean: 0.02 }, crown: () => pineCrown({ height: 3.75, radius: 0.95, layers: 9, seed: 3 }) },
-  pineB: { species: "pine", tile: "needle", trunk: { height: 2.5, girth: 0.11, branches: 0, seed: 9, lean: 0.02 }, crown: () => pineCrown({ height: 2.95, radius: 0.85, layers: 7, seed: 8, base: 0.55 }) },
+  oakA: { species: "oak", tile: "broad", trunk: { height: 2.1, girth: 0.17, branches: 5, seed: 1 }, crown: () => crownGeometry(CROWNS.oakA, { density: 21, seed: 5, size: 0.6 }) },
+  oakB: { species: "oak", tile: "broad", trunk: { height: 1.8, girth: 0.16, branches: 4, seed: 4, lean: 0.14 }, crown: () => crownGeometry(CROWNS.oakB, { density: 22, seed: 9, size: 0.6 }) },
+  maple: { species: "maple", tile: "broad", trunk: { height: 2.0, girth: 0.14, branches: 5, seed: 2 }, crown: () => crownGeometry(CROWNS.maple, { density: 22, seed: 14, size: 0.56 }) },
+  birch: { species: "birch", tile: "round", trunk: { height: 2.7, girth: 0.085, branches: 6, seed: 3, lean: 0.05 }, crown: () => crownGeometry(CROWNS.birch, { density: 32, seed: 21, size: 0.46 }) },
+  cherry: { species: "cherry", tile: "blossom", trunk: { height: 1.55, girth: 0.14, branches: 6, seed: 6, lean: 0.2 }, crown: () => crownGeometry(CROWNS.cherry, { density: 24, seed: 31, size: 0.55, flatten: 0.8 }) },
+  poplar: { species: "poplar", tile: "round", trunk: { height: 3.3, girth: 0.11, branches: 4, seed: 7, lean: 0.03 }, crown: () => crownGeometry(CROWNS.poplar, { density: 38, seed: 41, size: 0.44 }) },
+  pineA: { species: "pine", tile: "needle", trunk: { height: 3.2, girth: 0.13, branches: 0, seed: 8, lean: 0.02 }, crown: () => pineCrown({ ...PINES.pineA, layers: 9, seed: 3 }) },
+  pineB: { species: "pine", tile: "needle", trunk: { height: 2.5, girth: 0.11, branches: 0, seed: 9, lean: 0.02 }, crown: () => pineCrown({ ...PINES.pineB, layers: 7, seed: 8 }) },
 };
 
 function berryBush(seed, coarse = false) {
@@ -126,6 +144,7 @@ export function createNodes(field) {
   const batches = {};
   const records = new Map();
   const active = new Set();
+  const fringe = [];
   let season = "summer";
 
   const foliageFor = (species, tile) => (foliage[species] ??= createFoliageMaterials(species, tile, species === "bush" ? 0.4 : species === "pine" ? 0.7 : 1));
@@ -270,7 +289,15 @@ export function createNodes(field) {
         r.slot = batches[r.batch].claim();
         r.scale = r.goal = targetScale(node, r);
         place(r);
+        fringe.push(r);
       }
+    },
+    screens(x, z, reach) {
+      const near = [...records.values(), ...fringe].filter((r) => r.kind === "tree" && r.scale > 0.35 && !r.falling && Math.hypot(r.x - x, r.y - z) < reach + 1.8).map((r) => ({ r, base: field.gridHeight(r.x, r.y), c: Math.cos(r.turn), s: Math.sin(r.turn) }));
+      return (px, py, pz) => near.some(({ r, base, c, s }) => {
+        const [dx, dz] = [(px - r.x) / r.scale, (pz - r.y) / r.scale];
+        return dx * dx + dz * dz < 3.3 && inCrown(r.batch, dx * c - dz * s, (py - base) / r.scale, dx * s + dz * c);
+      });
     },
     shake(id) {
       const r = records.get(id);

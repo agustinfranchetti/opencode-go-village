@@ -1,10 +1,13 @@
 import { t } from "../i18n.js";
 import { fill, h } from "./dom.js";
 import { icon } from "./icons.js";
-import { chipGroup, drawer, meter, switchRow } from "./widgets.js";
+import { isLive } from "./minds.js";
+import { chipGroup, consentRow, drawer, meter, readingNote, switchRow } from "./widgets.js";
 
 const TEMPERS = ["kind", "trickster", "cruel"];
+const SLOW_MS = 6000;
 const lines = [];
+let warned = false;
 
 export function createRival({ state, net, actions, describe, onclose }) {
   const { node, page } = drawer({ title: t("rival.title"), right: true, onclose });
@@ -13,7 +16,7 @@ export function createRival({ state, net, actions, describe, onclose }) {
   const idol = h("div.idol");
   const log = h("div.chat", { role: "log", "aria-live": "polite" });
   const input = h("input.field", { type: "text", maxlength: 500, autocomplete: "off", enterkeyhint: "send", placeholder: t("rival.placeholder"), "aria-label": t("rival.placeholder") });
-  let waiting = false;
+  let waiting = null;
 
   const change = async (settings) => {
     try {
@@ -43,30 +46,44 @@ export function createRival({ state, net, actions, describe, onclose }) {
   function renderLog() {
     fill(log,
       !lines.length && !waiting && h("p.aside", {}, t("rival.empty")),
-      lines.slice(-40).map((line) => (line.aside ? h("p.aside", {}, line.aside) : h("p.said", { class: line.mine ? "mine" : "" }, line.text, line.deeds?.length > 0 && h("small", {}, t("rival.did", { what: line.deeds.join(", ") }))))),
-      waiting && h("p.waiting", {}, icon("need", { size: 22 }), t("rival.thinking")));
+      lines.slice(-40).map((line) => (line.ask ? h("div.aside", {}, h("p", {}, line.ask.text), consentRow((yes) => carry(net.answerRival(line.ask.id, yes)))) : line.note ? h("div.aside", {}, line.note) : line.aside ? h("p.aside", {}, line.aside) : h("p.said", { class: line.mine ? "mine" : "" }, line.text, line.deeds?.length > 0 && h("small", {}, t("rival.did", { what: line.deeds.join(", ") }))))),
+      waiting && h("p.waiting", {}, icon("need", { size: 22 }), t(waiting)));
     log.lastElementChild?.scrollIntoView({ block: "nearest" });
   }
 
-  async function speak(event) {
+  async function carry(asking) {
+    const asked = lines.findIndex((line) => line.ask);
+    if (asked >= 0) lines.splice(asked, 1, { aside: lines[asked].ask.text });
+    waiting = "rival.thinking";
+    renderLog();
+    const slow = setTimeout(() => {
+      waiting = "rival.slow";
+      renderLog();
+    }, SLOW_MS);
+    try {
+      const { reply, results, source, ask, expired, capped } = await asking;
+      const deeds = describe.deeds((results ?? []).map((r) => ({ by: "rival", ...r })));
+      if (lines.at(-1)?.text !== reply || lines.at(-1)?.mine) lines.push(reply ? { text: reply, deeds } : { aside: t(expired ? "ask.expired" : "rival.failed") });
+      else lines.at(-1).deeds = deeds;
+      if (source === "local" && (!warned || ask)) lines.push({ note: readingNote({ source, capped }, { live: isLive(state.minds), changeCap: actions.changeCap }) });
+      if (source) warned = source === "local";
+      if (ask) lines.push({ ask });
+    } catch (error) {
+      lines.push({ aside: actions.explain(error) });
+    }
+    clearTimeout(slow);
+    waiting = null;
+    renderLog();
+    input.focus({ preventScroll: true });
+  }
+
+  function speak(event) {
     event.preventDefault();
     const text = input.value.trim();
     if (!text || waiting) return;
     input.value = "";
     lines.push({ mine: true, text });
-    waiting = true;
-    renderLog();
-    try {
-      const { reply, results } = await net.rivalChat(text);
-      const deeds = (results ?? []).filter((r) => r.ok).map((r) => describe.deed(r.power, r.params, r));
-      if (lines.at(-1)?.text !== reply || lines.at(-1)?.mine) lines.push(reply ? { text: reply, deeds } : { aside: t("rival.failed") });
-      else lines.at(-1).deeds = deeds;
-    } catch (error) {
-      lines.push({ aside: error.code === "offline" ? t("app.offline") : t("rival.failed") });
-    }
-    waiting = false;
-    renderLog();
-    input.focus({ preventScroll: true });
+    carry(net.rivalChat(text));
   }
 
   if (!state.rival) fill(page, h("p", {}, t("rival.none")));

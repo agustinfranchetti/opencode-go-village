@@ -187,11 +187,10 @@ export function createVillagerCard({ id, state, net, actions, describe }) {
     } else {
       const skills = Object.entries(c.skills ?? {}).filter(([, v]) => v > 0.2).sort((a, b) => b[1] - a[1]).slice(0, 5);
       const mind = state.minds?.models?.find((m) => m.modelId === c.modelId);
-      const borrowed = c.borrowedModelName || c.borrowed?.name;
       fill(pane,
         h("p.label", {}, t("card.modelBehind")),
         h("div.engine", { style: { "--tone": c.color } }, h("span.seal"), h("div", {}, h("strong", {}, mindName(c.modelId, c.modelName)), mind && h("p.muted", {}, t(`minds.health.${mind.state}`)))),
-        borrowed && h("p", {}, t("card.borrowed", { name: borrowed })),
+        c.lentMind && h("p", {}, t("card.borrowed", { name: c.lentMind })),
         h("p.muted", {}, t("card.modelHint")),
         skills.length > 0 && h("div", {}, h("p.label", {}, t("card.skills")), skills.map(([work, level]) => {
           const bar = meter(capitalize(tEnum("work", work)), "#2f6a58");

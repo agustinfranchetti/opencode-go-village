@@ -2,7 +2,10 @@ import { capitalize, t } from "../i18n.js";
 import { fill, h } from "./dom.js";
 import { icon } from "./icons.js";
 import { CATEGORIES, nearestPerson, TOOLS, tilePicked } from "./powers.js";
-import { closeButton } from "./widgets.js";
+import { isLive } from "./minds.js";
+import { closeButton, consentRow, readingNote } from "./widgets.js";
+
+const SLOW_MS = 6000;
 
 export function createGodbar({ state, net, view, actions, describe, audio }) {
   let category = null;
@@ -44,6 +47,10 @@ export function createGodbar({ state, net, view, actions, describe, audio }) {
         ctx.timer = setTimeout(() => active === ctx && prompt(ctx), good ? 3200 : 2600);
       },
       async apply(extra) {
+        if (power === "law" && !ctx.params.effect) {
+          clearTimeout(ctx.timer);
+          fill(line, icon("minds", { size: 18 }), t("will.working"));
+        }
         const { ok, text } = await actions.power({ power, ...ctx.params, ...extra }, { quiet: true });
         if (active === ctx) ctx.say(text, ok);
         if (ok && spec.once) setTimeout(() => active === ctx && putDown(), 1100);
@@ -154,6 +161,7 @@ function createWill({ state, net, describe, actions, audio }) {
   const past = [];
   let cursor = 0;
   let hideTimer = 0;
+  let slowTimer = 0;
   let example = 0;
   const input = h("input", { type: "text", maxlength: 600, autocomplete: "off", enterkeyhint: "send", "aria-label": t("will.label"), placeholder: t("will.placeholder") });
   const send = h("button", { type: "submit", "aria-label": t("will.send"), title: t("will.send") }, icon("bless", { size: 25 }));
@@ -182,41 +190,25 @@ function createWill({ state, net, describe, actions, audio }) {
     answer.hidden = true;
   }
 
-  function show(title, rows = []) {
-    fill(answer, h("h2", {}, title), rows.length > 0 && h("ul", {}, rows), closeButton(hide));
-    answer.hidden = false;
+  function show(title, rows = [], more = [], { stays = false, onclose = hide } = {}) {
+    clearTimeout(slowTimer);
     clearTimeout(hideTimer);
-    hideTimer = setTimeout(hide, 9000 + rows.length * 2000);
+    fill(answer, h("h2", {}, title), rows.length > 0 && h("ul", {}, rows), more, closeButton(onclose));
+    answer.hidden = false;
+    if (!stays) hideTimer = setTimeout(hide, 9000 + rows.length * 2000);
   }
   answer.addEventListener("pointerenter", () => clearTimeout(hideTimer));
 
-  async function submit(event) {
-    event.preventDefault();
-    const text = input.value.trim();
-    if (!text || form.classList.contains("busy")) return;
-    past.push(text);
-    cursor = past.length;
+  async function carry(asking, text = null) {
     form.classList.add("busy");
     send.disabled = true;
     input.setAttribute("aria-busy", "true");
-    show(t("will.working"));
-    clearTimeout(hideTimer);
+    show(t("will.working"), [], [], { stays: true });
+    slowTimer = setTimeout(() => show(t("will.slow"), [], [], { stays: true }), SLOW_MS);
     try {
-      const { selection } = state;
-      const reply = await net.will(text, selection ? { [selection.kind]: selection.id } : {});
-      const done = reply.results.filter((r) => r.ok);
-      const rows = reply.results.map((r) => h(r.ok ? "li" : "li.no", {}, icon(r.ok ? "check" : "close", { size: 19 }), r.ok ? capitalize(describe.deed(r.power, r.params, r)) : `${t(`power.${r.power}`)}: ${describe.failure(r)}`));
-      const title = !reply.results.length ? reply.note || t("will.nothing") : done.length === reply.results.length ? t("will.done") : done.length ? t("will.partly") : t("will.failed");
-      if (reply.note && rows.length) rows.push(h("li", {}, icon("light", { size: 19 }), reply.note));
-      show(title, rows);
-      if (reply.ok) {
-        input.value = "";
-        input.blur();
-      }
-      if (done.length) {
-        audio.play("deed");
-        actions.willDone?.(done);
-      }
+      const reply = await asking;
+      if ((reply.ok || reply.ask) && input.value.trim() === text) input.value = "";
+      tell(reply);
     } catch (error) {
       show(actions.explain(error));
     } finally {
@@ -226,5 +218,33 @@ function createWill({ state, net, describe, actions, audio }) {
     }
   }
 
-  return { node: form, answer, focus: () => input.focus(), dispose: () => { clearInterval(rotate); clearTimeout(hideTimer); } };
+  function tell(reply) {
+    const alone = readingNote(reply, { live: isLive(state.minds), changeCap: actions.changeCap });
+    if (reply.ask) return show(reply.ask.text, [], [consentRow((yes) => carry(net.answerWill(reply.ask.id, yes))), alone], { stays: true, onclose: () => carry(net.answerWill(reply.ask.id, false)) });
+    const done = reply.results.filter((r) => r.ok);
+    const rows = [
+      ...describe.deeds(reply.results).map((text) => h("li", {}, icon("check", { size: 19 }), capitalize(text))),
+      ...reply.results.filter((r) => !r.ok).map((r) => h("li.no", {}, icon("close", { size: 19 }), `${t(`power.${r.power}`)}: ${describe.failure(r)}`)),
+    ];
+    const title = !reply.results.length ? reply.note || t("will.nothing") : done.length === reply.results.length ? t("will.done") : done.length ? t("will.partly") : t("will.failed");
+    if (reply.note && rows.length) rows.push(h("li", {}, icon("light", { size: 19 }), reply.note));
+    show(title, rows, [alone]);
+    if (reply.ok) input.blur();
+    if (done.length) {
+      audio.play("deed");
+      actions.willDone?.(done);
+    }
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text || form.classList.contains("busy")) return;
+    past.push(text);
+    cursor = past.length;
+    const { selection } = state;
+    carry(net.will(text, selection ? { [selection.kind]: selection.id } : {}), text);
+  }
+
+  return { node: form, answer, focus: () => input.focus(), dispose: () => { clearInterval(rotate); clearTimeout(hideTimer); clearTimeout(slowTimer); } };
 }

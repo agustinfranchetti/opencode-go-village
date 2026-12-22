@@ -25,7 +25,7 @@ export function ignite(sim, b, why, { leapt = false } = {}) {
   if (!canBurn(b) || b.fire > 0) return false;
   Object.assign(b, { fire: 0.14, char: 0, brigade: {} });
   mark(sim, b);
-  tell(sim, leapt ? "fireSpread" : "fire", { building: b.name, source: wordOf(sim.language, why) }, { building: b.id, x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  tell(sim, leapt ? "fireSpread" : "fire", { building: b.name, source: why }, { building: b.id, x: b.x + b.w / 2, y: b.y + b.h / 2 });
   for (const c of sim.living()) {
     if (c.inside === b.id) {
       const asleep = c.sleeping;

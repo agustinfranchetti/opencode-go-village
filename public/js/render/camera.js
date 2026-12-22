@@ -5,14 +5,20 @@ import { angleDelta, clamp, damp, lerp, smoothstep } from "./noise.js";
 const UP = new Vector3(0, 1, 0);
 const MIN_DISTANCE = 3.2;
 const MAX_DISTANCE = 105;
+const PEER_DISTANCE = 22;
 const MOVE_INTERVAL = 0.06;
+const BODY = [[0, 0.9], [0, 0.45], [1, 0.7], [-1, 0.7]];
+const ELBOWS = [[0, 0, 0], [0.35, 0, 0], [-0.35, 0, 0], [0, 0, 0.35], [0, 0, -0.35], [0, 0.3, 0], [0, -0.3, 0]];
+const VANTAGES = Array.from({ length: 17 }, (_, i) => (Math.ceil(i / 2) * (i % 2 ? 1 : -1) * Math.PI) / 8.5)
+  .flatMap((turn) => [0, 0.2, 0.4, 0.6].map((rise) => [turn, rise, Math.abs(turn) * 0.5 + rise * 1.1 + (Math.abs(turn) > 1.6 ? 0.5 : 0)]))
+  .sort((a, b) => a[2] - b[2]);
 
 const typing = () => {
   const el = document.activeElement;
   return el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 };
 
-export function createCameraRig({ camera, element, getField, obstructs, veils = obstructs, poseOf, avatarPose, emit, onTap, onHover, claimDrag }) {
+export function createCameraRig({ camera, element, getField, obstructs, screens = () => obstructs, poseOf, avatarPose, emit, onTap, onHover, claimDrag }) {
   const god = {
     x: 36, z: 36, distance: 46, yaw: 0.55, tilt: 0,
     now: { x: 36, z: 36, distance: 62, yaw: 0.2, tilt: 0 },
@@ -53,6 +59,7 @@ export function createCameraRig({ camera, element, getField, obstructs, veils = 
   let portrait = null;
   let aligning = 0;
   let nextLook = 0;
+  let level = 0;
   const shift = { x: 0, y: 0, goalX: 0, goalY: 0 };
 
   const field = () => getField();
@@ -82,7 +89,7 @@ export function createCameraRig({ camera, element, getField, obstructs, veils = 
   };
 
   const pan = (right, forward) => {
-    if (Math.abs(right) + Math.abs(forward) > 0.0001) tracked = null;
+    if (tracked && Math.abs(right) + Math.abs(forward) > 0.0001) letGo();
     const s = Math.sin(god.yaw);
     const c = Math.cos(god.yaw);
     god.x += c * right - s * forward;
@@ -297,17 +304,59 @@ export function createCameraRig({ camera, element, getField, obstructs, veils = 
     pose.position.copy(position);
   };
 
-  const clearYaw = (yaw, p) => {
-    const pitch = pitchFor(god.distance, god.tilt);
-    const head = ground(p.x, p.y) + 1;
-    const open = (angle) => {
-      for (let far = 0.8; far < god.distance; far += 0.5) {
-        if (veils(p.x + Math.sin(angle) * Math.cos(pitch) * far, head + Math.sin(pitch) * far, p.y + Math.cos(angle) * Math.cos(pitch) * far)) return false;
+  const hiddenFrom = (eye, x, z, size, inTheWay) => {
+    const base = ground(x, z);
+    const away = Math.hypot(eye.x - x, eye.z - z) || 1;
+    const [sx, sz] = [((eye.z - z) / away) * 0.2, (-(eye.x - x) / away) * 0.2];
+    let hidden = 0;
+    for (const [side, lift] of BODY) {
+      const [ox, oy, oz] = [x + sx * side, base + lift * size, z + sz * side];
+      const [dx, dy, dz] = [eye.x - ox, eye.y - oy, eye.z - oz];
+      const length = Math.hypot(dx, dy, dz);
+      for (let d = 0.3; d < length - 0.2; d += 0.14) {
+        const k = d / length;
+        const [px, py, pz] = [ox + dx * k, oy + dy * k, oz + dz * k];
+        if (py > ground(px, pz) - 0.05 && !inTheWay(px, py, pz)) continue;
+        hidden++;
+        break;
       }
-      return true;
+    }
+    return hidden / BODY.length;
+  };
+
+  const eyeAt = (x, z, distance, yaw, tilt) => {
+    const pitch = pitchFor(distance, tilt);
+    const eye = { x: x + Math.sin(yaw) * Math.cos(pitch) * distance, y: ground(x, z) + Math.min(0.7, distance * 0.05) + Math.sin(pitch) * distance, z: z + Math.cos(yaw) * Math.cos(pitch) * distance };
+    eye.y = Math.max(eye.y, ground(eye.x, eye.z) + 0.55);
+    return eye;
+  };
+
+  const vantage = ({ x, z, distance, yaw, tilt, size = 1, stay = tilt, except = null }) => {
+    const inTheWay = screens(x, z, distance, except);
+    const judge = (turn, rise) => {
+      const eye = eyeAt(x, z, distance, yaw + turn, tilt + rise);
+      return hiddenFrom(eye, x, z, size, inTheWay) + (obstructs(eye.x, eye.y, eye.z) || ELBOWS.some(([ox, oy, oz]) => inTheWay(eye.x + ox, eye.y + oy, eye.z + oz)) ? 1 : 0);
     };
-    for (let step = 0; step <= 8; step++) for (const side of step ? [1, -1] : [1]) if (open(yaw + side * step * 0.38)) return yaw + side * step * 0.38;
-    return yaw;
+    if (stay !== tilt && !judge(0, stay - tilt)) return { yaw, tilt: stay, hidden: 0 };
+    let best = null;
+    for (const [turn, rise, cost] of VANTAGES) {
+      if (best && cost >= best.score) break;
+      const hidden = judge(turn, rise);
+      if (!best || hidden * 4 + cost < best.score) best = { yaw: yaw + turn, tilt: tilt + rise, hidden, score: hidden * 4 + cost };
+    }
+    return best;
+  };
+
+  const settleOn = (quarry, wanted, except) => {
+    const { yaw, tilt } = vantage({ x: quarry.x, z: quarry.y, distance: god.distance, yaw: wanted, tilt: level, size: quarry.size, stay: god.tilt, except });
+    god.yaw = yaw;
+    god.tilt = tilt;
+  };
+
+  const letGo = () => {
+    if (autoTurn) god.tilt = level;
+    autoTurn = false;
+    tracked = null;
   };
 
   const updateGod = (dt) => {
@@ -317,7 +366,9 @@ export function createCameraRig({ camera, element, getField, obstructs, veils = 
     const turn = held("KeyE") - held("KeyQ");
     if (turn) autoTurn = false;
     god.yaw += turn * dt * 1.7;
-    god.tilt += (held("KeyR") - held("KeyF")) * dt * 0.8;
+    const nod = held("KeyR") - held("KeyF");
+    if (nod) autoTurn = false;
+    god.tilt += nod * dt * 0.8;
     const push = held("Equal", "NumpadAdd") - held("Minus", "NumpadSubtract");
     if (push) god.distance *= Math.exp(-push * dt * 1.4);
     god.x += god.drift.x * dt;
@@ -328,13 +379,15 @@ export function createCameraRig({ camera, element, getField, obstructs, veils = 
       god.z = quarry.y;
       nextLook -= dt;
       if (autoTurn && nextLook <= 0) {
+        const arriving = nextLook === -Infinity;
         nextLook = 1.2;
         const front = Math.atan2(Math.cos(quarry.facing), Math.sin(quarry.facing));
         const turned = portrait === tracked && Math.abs(angleDelta(god.yaw, front)) > 1;
         const wanted = turned ? god.yaw + angleDelta(god.yaw, front + 0.3) : god.yaw;
-        god.yaw = clearYaw(wanted, quarry);
+        if (god.distance < PEER_DISTANCE) settleOn(quarry, wanted, arriving ? tracked : null);
+        else god.yaw = wanted;
       }
-    } else tracked = null;
+    } else if (tracked) letGo();
     god.drift.x = damp(god.drift.x, 0, 4.2, dt);
     god.drift.z = damp(god.drift.z, 0, 4.2, dt);
     clampTarget();
@@ -544,11 +597,19 @@ export function createCameraRig({ camera, element, getField, obstructs, veils = 
     },
     get subject() {
       const kind = kindOf(mode);
-      if (kind === "god" || kind === "eyes" || api.firstPerson || blend < 0.6) return null;
-      return subject.copy(focus).setY(focus.y + reachOf * 0.55);
+      if (kind === "god" && !api.peers) return null;
+      if (kind === "eyes" || api.firstPerson || blend < 0.6) return null;
+      return subject.copy(focus).setY(focus.y + (kind === "god" ? 0.3 : reachOf * 0.55));
+    },
+    get peers() {
+      return kindOf(mode) === "god" && Boolean(tracked) && god.now.distance < PEER_DISTANCE;
+    },
+    vantage,
+    hides(id, spot = poseOf(id)) {
+      return spot ? hiddenFrom(camera.position, spot.x, spot.y, spot.size ?? 1, screens(spot.x, spot.y, camera.position.distanceTo(goal.set(spot.x, ground(spot.x, spot.y), spot.y)))) : 1;
     },
     get bulk() {
-      return reachOf;
+      return kindOf(mode) === "god" ? 1 : reachOf;
     },
     get blend() {
       return blend;
@@ -611,7 +672,7 @@ export function createCameraRig({ camera, element, getField, obstructs, veils = 
       blendSpeed = 1 / (kind === "eyes" ? 1.7 : 1.35);
     },
     lookAt(x, z, distance) {
-      tracked = null;
+      letGo();
       god.x = x;
       god.z = z;
       if (distance) god.distance = distance;
@@ -622,18 +683,20 @@ export function createCameraRig({ camera, element, getField, obstructs, veils = 
       const p = poseOf(id);
       if (!p) return;
       api.lookAt(p.x, p.y, distance);
+      level = god.tilt;
       tracked = id;
       if (portrait !== id) portrait = null;
       autoTurn = true;
-      nextLook = 0;
+      nextLook = -Infinity;
     },
     faceTo(id) {
       turnTo = id;
       const p = id && poseOf(id);
       if (!p || kindOf(mode) !== "god") return;
       god.yaw += angleDelta(god.yaw, Math.atan2(Math.cos(p.facing), Math.sin(p.facing)) + 0.3);
-      god.tilt = 0;
+      god.tilt = level = 0;
       portrait = id;
+      nextLook = -Infinity;
     },
     frame(x, y) {
       shift.goalX = x;

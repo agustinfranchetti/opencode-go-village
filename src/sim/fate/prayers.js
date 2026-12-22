@@ -42,7 +42,7 @@ const lower = (text) => text.charAt(0).toLowerCase() + text.slice(1);
 
 export function composePrayer(sim, c) {
   const wish = urgentWish(sim, c);
-  return { ...wish, text: pleaLine(sim.rng, sim.language, wish.key, wish.vars) };
+  return { ...wish, text: pleaLine(sim.rng, sim.language, wish.key, wish.vars, (sim.fate.state.prayed ??= [])) };
 }
 
 export function rememberPlea(sim, c, wish) {

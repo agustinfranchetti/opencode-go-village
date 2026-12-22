@@ -95,8 +95,12 @@ section.cinema:hover { cursor: default; }
 
 .title .recap { margin-top: 5px; font: italic 400 1.12em/1.4 var(--serif); color: #ffe9b4; max-width: 46ch; }
 
-@media (max-width: 1320px) {
+@media (max-width: 1340px) {
   .has-invite .herald { top: calc(178px + var(--top)); }
+}
+
+@media (max-width: 1660px) {
+  .has-card.has-invite .herald { top: calc(178px + var(--top)); }
 }
 
 @media (min-width: 761px) and (max-width: 1180px) {
@@ -109,7 +113,7 @@ section.cinema:hover { cursor: default; }
   body[data-mode="avatar"] .herald { top: calc(66px + var(--top)); right: 10px; }
   .invite { top: calc(136px + var(--top)); width: calc(100vw - 20px); border-radius: 18px; padding: 9px 5px 9px 13px; }
   .invite > div { flex: 1; }
-  .has-card .invite { top: calc(62px + var(--top)); }
+  .has-card .invite { top: calc(82px + var(--top)); left: 10px; right: 64px; width: auto; max-width: none; transform: none; }
   .has-invite .toasts { top: calc(220px + var(--top)); }
   .lensknob { padding: 4px 12px; }
   .lensknob span, .lensknob kbd { display: none; }

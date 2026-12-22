@@ -26,7 +26,7 @@ export function createAvatar(sim) {
   let acting = null;
 
   const avatar = {
-    active: false, form: "human", name: "", x: sim.world.center.x, y: sim.world.center.y, facing: 0, moving: false, running: false, inventory: {},
+    active: false, form: "human", revealed: false, name: "", x: sim.world.center.x, y: sim.world.center.y, facing: 0, moving: false, running: false, inventory: {},
     get carry() {
       return carriedItem(avatar);
     },
@@ -35,7 +35,7 @@ export function createAvatar(sim) {
     },
     nameFor(c) {
       if (avatar.name && (c.belief.divine || c.belief.known || c.belief.seen > 2)) return avatar.name;
-      return say(c.belief.divine ? "god" : "stranger");
+      return say(knows(c) ? "god" : "stranger");
     },
     enter,
     leave,
@@ -54,18 +54,21 @@ export function createAvatar(sim) {
       active: avatar.active, form: avatar.form, name: avatar.name, x: round(avatar.x), y: round(avatar.y), facing: round(avatar.facing),
       moving: avatar.moving, running: avatar.running, act: avatar.acting, carry: avatar.carry, inventory: { ...avatar.inventory },
     }),
-    serialize: () => ({ active: avatar.active, form: avatar.form, name: avatar.name, x: avatar.x, y: avatar.y, facing: avatar.facing, inventory: { ...avatar.inventory } }),
+    serialize: () => ({ active: avatar.active, form: avatar.form, revealed: avatar.revealed, name: avatar.name, x: avatar.x, y: avatar.y, facing: avatar.facing, inventory: { ...avatar.inventory } }),
     hydrate(saved) {
       if (!saved) return;
-      for (const key of ["active", "form", "name", "x", "y", "facing"]) if (saved[key] !== undefined) avatar[key] = saved[key];
+      for (const key of ["active", "form", "revealed", "name", "x", "y", "facing"]) if (saved[key] !== undefined) avatar[key] = saved[key];
       avatar.inventory = { ...saved.inventory };
     },
   };
 
   const body = () => AVATAR_FORMS[avatar.form];
+  const knows = (c) => c.belief.divine && (!avatar.active || avatar.form !== "human" || avatar.revealed);
 
   function enter({ x, y, form = "human", name } = {}) {
+    if (!avatar.active) avatar.revealed = false;
     avatar.form = AVATAR_FORMS[form] ? form : "human";
+    if (avatar.form !== "human") avatar.revealed = true;
     if (name !== undefined) avatar.name = String(name ?? "").trim().slice(0, 40);
     const at = { x: Number.isFinite(x) ? x : avatar.active ? avatar.x : sim.world.center.x, y: Number.isFinite(y) ? y : avatar.active ? avatar.y : sim.world.center.y + 2 };
     let spot = body().collides && !sim.world.isWalkable(Math.floor(at.x), Math.floor(at.y)) ? sim.world.nearestWalkable(at.x, at.y, sim.world.size * 1.5) ?? at : at;
@@ -168,7 +171,8 @@ export function createAvatar(sim) {
   }
 
   function chooseReaction(c, first) {
-    const { faith, fear, divine } = c.belief;
+    const { faith, fear } = c.belief;
+    const divine = knows(c);
     const roll = sim.rng.next();
     if (fear > 0.45 && fear > faith * 1.05 + c.temper.brave * 0.25) return "flee";
     if (!divine) {
@@ -193,7 +197,7 @@ export function createAvatar(sim) {
     }
     c.reaction = { kind, passive: PASSIVE.has(kind), until: sim.time + realTime(sim, REACTION_SECONDS[kind] * sim.rng.range(0.85, 1.25)) };
     if (!c.reaction.passive && kind !== "flee") c.moving = false;
-    if (kind === "greet" && sim.rng.chance(0.75)) utter(sim, c, "player", playerLine(sim.rng, sim.language, c.belief.divine ? "greetPasserbyGod" : "greetPasserby"), "warm", { greeting: true });
+    if (kind === "greet" && sim.rng.chance(0.75)) utter(sim, c, "player", playerLine(sim.rng, sim.language, knows(c) ? "greetPasserbyGod" : "greetPasserby"), "warm", { greeting: true });
     if (kind !== "ignore") sim.emit("react", { from: c.id, fromName: c.name, react: kind });
   }
 
@@ -278,6 +282,7 @@ export function createAvatar(sim) {
       return { ok: true, item: chosen };
     },
     bless(c) {
+      avatar.revealed = true;
       for (const need of Object.keys(c.needs)) c.needs[need] = clamp(c.needs[need] + 0.35);
       c.health = clamp(c.health + 0.4);
       stir(c, 0.3);

@@ -43,7 +43,7 @@ export function playerSay(sim, id, rawText) {
   return { ok: true };
 }
 
-export function attend(sim, id) {
+export function attend(sim, id, { keep = false } = {}) {
   const c = sim.citizen(id);
   if (!c?.alive || c.sleeping || c.inside || c.cradle || c.task?.source === "god" || ["flee", "panic"].includes(c.task?.kind) || c.reaction?.kind === "flee") return { ok: false };
   const { avatar } = sim;
@@ -53,6 +53,7 @@ export function attend(sim, id) {
     if (c.playerTalk?.answered && !c.playerTalk.action) c.conversation.until = Math.max(c.conversation.until, until);
     return { ok: true };
   }
+  if (keep) return { ok: false };
   leaveConversation(sim, c);
   c.playerTalk = { text: "", voice, at: sim.time, answered: true, action: null, wasAsleep: false };
   c.conversation = { id: "player", with: "player", turn: "player", topic: null, startedAt: sim.time, engaged: true, until };

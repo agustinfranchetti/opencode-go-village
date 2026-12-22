@@ -11,7 +11,7 @@ const COMMON = new Set(
     ...[SPECIES_WORDS, ITEM_WORDS, BUILDING_WORDS, NODE_WORDS, WEATHER_WORDS, SEASON_WORDS, PLACE_WORDS, COMPASS_WORDS, NEED_WORDS, WORK_WORDS].flatMap((t) => Object.values(t).flat()),
     ...HOUR_WORDS.flatMap(([, list]) => list),
     ...ANIMAL_UNKNOWN,
-    ..."para como todos todas este esta estos estas aqui alla mata mate hace haga haceme hacele mandale manda mande dale dame cura cure poner pone crea cree nueva nuevo viejo vieja sea sean esten este mejor amor clara mar marina paz the this that with from make send give kill near into them they some more they will would have hope faith grace may summer dawn hunter hacia sobre entre desde nada algo alguien nadie rayo meteorito poneme".split(" "),
+    ..."para como todos todas este esta estos estas aqui alla mata mate hace haga haceme hacele mandale manda mande dale dame cura cure poner pone crea cree nueva nuevo viejo vieja sea sean esten este mejor amor clara mar marina paz the this that with from make send give kill near into them they some more they will would have hope faith grace may summer dawn hunter hacia sobre entre desde nada algo alguien nadie rayo meteorito poneme rey reina luna sol montes robles roca paredes cordero pena lagos valle barrios fuentes flores campos bosque prado rosales vega costa rios cruz santos king queen moon field stone woods rivers hill marsh church cook baker".split(" "),
   ].flatMap((w) => w.split(" ")),
 );
 

@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { AVATAR_ACTS, AVATAR_FORMS, POWERS } from "../shared/content.js";
 import {
-  AVATAR_LEAVE_MS, HttpError, INPUT_TIMEOUT_MS, MAX_REAL_DT, SAVE_MS, STATUS_MS, STEP_MS, TICK_MS,
+  AVATAR_LEAVE_MS, HttpError, INPUT_TIMEOUT_MS, MAX_REAL_DT, REST_AFTER_MS, SAVE_MS, STATUS_MS, STEP_MS, THINKING_AT_ONCE, TICK_MS,
   clamp, isObject, parseSpeed, requireText,
 } from "./protocol.js";
+import { calm, mend } from "./repair.js";
 
 const LANGUAGES = ["es", "en"];
 const TEMPERS = ["kind", "trickster", "cruel"];
 const STOPPED = { dx: 0, dy: 0, run: false };
+const WILL_ACTIONS = 40;
+const STRAIN = { ease: 0.2, calm: [3, 15], rebuild: 60, rebuilds: 3 };
 
 function createThrottledLog(log, every = 5000) {
   const last = new Map();
@@ -22,16 +25,25 @@ function createThrottledLog(log, every = 5000) {
 const plain = (value) => (value === undefined ? null : JSON.parse(JSON.stringify(value)));
 const isEmpty = (patch) => !patch || Object.keys(patch).length === 0;
 
-export function createHost({ found, applyPower, interpretWill, gateway = null, budget = null, godModel = null, store, demo = false, log = console }) {
+export function createHost({ found, applyPower, interpretWill, gateway = null, budget = null, godModel = null, store, demo = false, restAfter = REST_AFTER_MS, leaveAfter = AVATAR_LEAVE_MS, log = console }) {
   const report = createThrottledLog(log);
   let village = null;
   let broadcast = () => {};
+  let audience = () => 1;
   let timers = [];
   let lastStep = 0;
   let controller = null;
   let inputAt = 0;
   let abandonedAt = 0;
   let resetting = false;
+  let strain = 0;
+  let rebuilds = 0;
+  let lastTime = 0;
+  let lastGood = null;
+  let lastSave = { at: null, day: null, ok: null };
+  let seenAt = performance.now();
+  let resting = false;
+  let thinking = 0;
   const lastSent = { rival: "", minds: "" };
 
   const guarded = (scope, work, fallback) => {
@@ -48,11 +60,59 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     guarded("minds", () => ({ ...(gateway?.status?.() ?? {}), ...(village.mind?.status?.() ?? {}), demo }), { demo });
 
   function saveNow() {
-    if (!village) return false;
-    return guarded("save", () => {
-      const data = { sim: village.sim.serialize(), rival: village.rival?.serialize?.() ?? null, mind: village.mind?.serialize?.() ?? null, budget: budget?.serialize?.() ?? null };
+    if (!village || strain >= STRAIN.calm[0]) return false;
+    heal();
+    const saved = guarded("save", () => {
+      const data = { sim: village.sim.serialize(), rival: village.rival?.serialize?.() ?? null, mind: village.mind?.serialize?.() ?? null, vigil: village.vigil?.serialize() ?? null, budget: budget?.serialize?.() ?? null };
+      lastGood = { village: village.id, data };
       return store.save(village.id, village.sim.day, data);
     }, false);
+    lastSave = saved ? { at: Date.now(), day: village.sim.day, ok: true } : { ...lastSave, ok: false };
+    return saved;
+  }
+
+  function heal() {
+    const { sim } = village;
+    const mended = guarded("repair", () => mend(sim, lastTime), 0);
+    if (mended) report("repair", new Error(`mended ${mended} broken values in the village`));
+    lastTime = sim.time;
+  }
+
+  function struggle(error) {
+    report("sim", error);
+    strain++;
+    if (STRAIN.calm.includes(Math.floor(strain))) {
+      heal();
+      guarded("repair", () => calm(village.sim));
+    }
+    if (strain < STRAIN.rebuild || resetting) return;
+    strain = 0;
+    if (!lastGood || rebuilds >= STRAIN.rebuilds) {
+      village.sim.paused = true;
+      log.error("[sim] the village cannot go on and was paused. Your last save is intact; restart, or found another village.");
+      return;
+    }
+    rebuilds++;
+    log.warn(`[sim] the village was stuck. Going back to the last save (${rebuilds} of ${STRAIN.rebuilds}).`);
+    move({ saved: lastGood }).catch((failure) => report("rebuild", failure));
+  }
+
+  async function move(options) {
+    resetting = true;
+    try {
+      const previous = village;
+      await settle(options);
+      guarded("mind", () => previous.mind?.stop?.());
+      previous.off?.();
+      previous.vigil?.stop();
+      controller = null;
+      inputAt = 0;
+      abandonedAt = 0;
+      broadcast("init", snapshot());
+      return village;
+    } finally {
+      resetting = false;
+    }
   }
 
   async function settle(options) {
@@ -62,7 +122,11 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
       guarded("events", () => store.logEvent(next.id, event));
       broadcast("event", event);
     });
+    next.vigil?.onDue((entry, actions) => village === next && guarded("vigil", () => fulfil(entry, actions)));
     village = next;
+    lastTime = next.sim.time;
+    strain = 0;
+    if (resting) next.sim.mind = null;
     lastSent.rival = "";
     lastSent.minds = "";
     return next;
@@ -86,7 +150,8 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
       return;
     }
     if (inputAt && now - inputAt > INPUT_TIMEOUT_MS) stopAvatar();
-    if (abandonedAt && now - abandonedAt > AVATAR_LEAVE_MS) {
+    if (!controller && !abandonedAt) abandonedAt = now;
+    if (abandonedAt && now - abandonedAt > leaveAfter) {
       abandonedAt = 0;
       guarded("avatar", () => avatar.leave());
     }
@@ -97,15 +162,51 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     const real = clamp((now - lastStep) / 1000, 0, MAX_REAL_DT);
     lastStep = now;
     watchAvatar(now);
+    watchAudience(now);
     const { sim, mind, rival } = village;
     if (sim.paused) {
       guarded("mind", () => mind?.updatePaused?.(real));
       return;
     }
     const dt = real * sim.speed;
-    guarded("sim", () => sim.step(dt));
-    guarded("mind", () => mind?.update?.(dt));
-    guarded("rival", () => rival?.update?.(dt));
+    try {
+      sim.step(dt);
+      strain = Math.max(0, strain - STRAIN.ease);
+    } catch (error) {
+      struggle(error);
+      return;
+    }
+    guarded("mind", () => (resting ? mind?.updatePaused?.(dt) : mind?.update?.(dt)));
+    guarded("rival", () => rival?.update?.(dt, { alone: resting }));
+    guarded("vigil", () => village.vigil?.update(dt));
+  }
+
+  function carryOut(actions) {
+    const results = [];
+    for (const action of (actions || []).slice(0, WILL_ACTIONS)) {
+      try {
+        results.push(strike(action));
+      } catch (error) {
+        report("will", error);
+        results.push({ power: action?.power, ok: false, error: "failed", params: {}, affected: [] });
+      }
+    }
+    return results;
+  }
+
+  function fulfil(entry, actions) {
+    const { sim } = village;
+    if (!carryOut(actions).some((r) => r.ok)) return;
+    sim.emit("vigil", { text: sim.language === "en" ? `As you wished: ${entry.condition}, "${entry.order}".` : `Como pediste: ${entry.condition}, «${entry.order}».` });
+  }
+
+  function watchAudience(now) {
+    if (audience() > 0) seenAt = now;
+    const rest = now - seenAt > restAfter;
+    if (rest === resting) return;
+    resting = rest;
+    village.sim.mind = rest ? null : village.mind;
+    if (gateway && !demo) log.log?.(rest ? "[mind] nobody is watching: the village goes on without spending models" : "[mind] someone is back: the minds wake up");
   }
 
   function sendPatch(extra) {
@@ -121,6 +222,7 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
   }
 
   function sendStatus() {
+    heal();
     const changed = {};
     for (const [key, read] of [["rival", rivalState], ["minds", mindsState]]) {
       const value = read();
@@ -145,12 +247,24 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     return { power: action.power, ...plain(result) };
   }
 
+  const snapshot = () => ({ ...village.sim.snapshot(), ...simState(), rival: rivalState(), minds: mindsState(), village: village.id });
+
+  async function asOne(work) {
+    thinking++;
+    try {
+      return await work();
+    } finally {
+      thinking--;
+    }
+  }
+
   return {
     get village() {
       return village;
     },
-    connect(send) {
+    connect(send, count) {
       broadcast = send;
+      if (count) audience = count;
     },
     async open(saved) {
       await settle({ saved });
@@ -170,9 +284,7 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     step,
     tick,
 
-    snapshot() {
-      return { ...village.sim.snapshot(), ...simState(), rival: rivalState(), minds: mindsState(), village: village.id };
-    },
+    snapshot,
     citizen(id) {
       return plain(village.sim.citizenDetail?.(id) ?? requireCitizen(id));
     },
@@ -182,6 +294,8 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
         ok: true,
         demo,
         persistent: store.persistent,
+        saved: lastSave,
+        resting,
         village: village.id,
         seed: sim.world?.seed,
         day: sim.day,
@@ -207,18 +321,16 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     async will(body) {
       const text = requireText(body.text);
       const selection = isObject(body.selection) ? body.selection : typeof body.selection === "string" ? { citizen: body.selection } : {};
-      const reading = await interpretWill(text, { sim: village.sim, gateway, godModel, language: village.sim.language, selection });
-      const results = [];
-      for (const action of (reading.actions || []).slice(0, 24)) {
-        try {
-          results.push(strike(action));
-        } catch (error) {
-          report("will", error);
-          results.push({ power: action?.power, ok: false, error: "failed", params: {}, affected: [] });
-        }
-      }
+      const asked = village;
+      const reading = await asOne(() => interpretWill(text, { sim: asked.sim, gateway: thinking > THINKING_AT_ONCE ? null : gateway, godModel, language: asked.sim.language, selection, previous: asked.lastWill, pending: asked.vigil?.list() ?? [] }));
+      if (village !== asked) throw new HttpError(409, "village_changed", "That village is gone; the order was not carried out");
+      const results = carryOut(reading.actions);
+      if (reading.forget) village.vigil?.clear(Array.isArray(reading.forget) ? reading.forget : null);
+      const noted = village.vigil ? (reading.later ?? []).map((order) => village.vigil.add(order)) : [];
+      if (results.length || noted.length) village.lastWill = { results: results.length ? results : (village.lastWill?.results ?? []), noted: noted.map((entry) => entry.id), memory: reading.memory ?? null };
+      else if (Array.isArray(reading.forget) && village.lastWill) village.lastWill.noted = [];
       sendPatch();
-      return { ok: results.some((r) => r.ok), note: reading.note || "", source: reading.source || "local", results };
+      return { ok: results.some((r) => r.ok) || noted.length > 0 || Boolean(reading.forget), note: reading.note || "", source: reading.source || "local", results, pending: village.vigil?.list() ?? [] };
     },
     say(body) {
       const citizen = requireCitizen(body.to);
@@ -227,11 +339,13 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
       const result = village.sim.playerSay(citizen.id, text);
       return isObject(result) ? plain(result) : { ok: result !== false };
     },
+    attend: (body) => village.sim.attend(requireCitizen(body.to).id),
 
     async rivalChat(body) {
       const text = requireText(body.text);
       if (!village.rival) throw new HttpError(503, "no_rival", "There is no other god here");
-      const answer = await village.rival.converse(text);
+      if (thinking >= THINKING_AT_ONCE) throw new HttpError(429, "busy", "The other god is already answering several voices");
+      const answer = await asOne(() => village.rival.converse(text));
       sendStatus();
       return { ok: true, reply: answer?.reply ?? "", results: plain(answer?.results ?? []) };
     },
@@ -261,24 +375,12 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     async reset(body) {
       if (resetting) throw new HttpError(409, "busy", "A new village is already being founded");
       if (body.seed !== undefined && !["string", "number"].includes(typeof body.seed)) throw new HttpError(400, "bad_seed", "seed must be text or a number");
-      resetting = true;
-      try {
-        saveNow();
-        const language = village.sim.language;
-        const previous = village;
-        const seed = body.seed === undefined || body.seed === "" ? randomUUID().slice(0, 8) : String(body.seed).slice(0, 80);
-        await settle({ seed, language });
-        guarded("mind", () => previous.mind?.stop?.());
-        previous.off?.();
-        controller = null;
-        inputAt = 0;
-        abandonedAt = 0;
-        broadcast("init", this.snapshot());
-        saveNow();
-        return { ok: true, village: village.id, seed: village.sim.world?.seed };
-      } finally {
-        resetting = false;
-      }
+      saveNow();
+      const seed = body.seed === undefined || body.seed === "" ? randomUUID().slice(0, 8) : String(body.seed).slice(0, 80);
+      await move({ seed, language: village.sim.language });
+      rebuilds = 0;
+      saveNow();
+      return { ok: true, village: village.id, seed: village.sim.world?.seed };
     },
 
     avatar(body) {
@@ -304,6 +406,7 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
       if (isObject(body.act)) {
         if (!AVATAR_ACTS.includes(body.act.kind)) throw new HttpError(400, "unknown_act", "Unknown act");
         if (!avatar.active) throw new HttpError(409, "not_inside", "You are not walking among them");
+        if (!controller) abandonedAt = 0;
         const act = { ...body.act };
         if (act.text !== undefined) act.text = requireText(act.text);
         const result = plain(avatar.act(act));

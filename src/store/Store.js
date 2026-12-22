@@ -1,10 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export const SAVE_VERSION = 1;
 const KEEP_SAVES = 3;
 const KEEP_EVENTS = 60000;
 const FLUSH_MS = 1000;
+const KEEP_DAYS = 5;
+const BEAT_MS = 10000;
+const LEASE_MS = 45000;
+const COMPLAIN_MS = 60000;
+const BROKEN = /not a database|malformed|corrupt/i;
 const NOISY_EVENTS = new Set(["task", "taskDone", "avatarAct", "react", "gathered", "ate", "vote"]);
 
 const SCHEMA = `
@@ -23,6 +30,21 @@ CREATE TABLE IF NOT EXISTS chronicle (
   day INTEGER NOT NULL,
   data TEXT NOT NULL,
   at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS keepsakes (
+  version INTEGER NOT NULL,
+  village TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  saved_at INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (village, version, day)
+);
+CREATE TABLE IF NOT EXISTS keeper (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  token TEXT NOT NULL,
+  pid INTEGER NOT NULL,
+  machine TEXT NOT NULL,
+  beat INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chronicle_by_village ON chronicle(village, id);
 CREATE INDEX IF NOT EXISTS chronicle_by_type ON chronicle(village, type, id);
@@ -76,91 +98,209 @@ export function createMemoryStore() {
   };
 }
 
+function processLives(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+export function keeperOf(db) {
+  const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'keeper'").get();
+  const row = hasTable && db.prepare("SELECT token, pid, machine, beat FROM keeper WHERE id = 1").get();
+  if (!row || Math.abs(Date.now() - row.beat) > LEASE_MS) return null;
+  if (row.machine === os.hostname() && (row.pid === process.pid || !processLives(row.pid))) return null;
+  return row;
+}
+
+export class VillageInUse extends Error {
+  constructor(file, { pid, machine }) {
+    super(`${path.basename(file)} is already being lived in by another server (process ${pid} on ${machine}). Close that one first, or set VILLAGE_DB to another file.`);
+    this.code = "VILLAGE_IN_USE";
+  }
+}
+
+function explainWrite(error) {
+  if (/full/i.test(error.message)) return "the disk is full. The village goes on, but nothing new is saved until there is room";
+  if (/readonly/i.test(error.message)) return "the database cannot be written. Check its permissions";
+  return error.message;
+}
+
 export async function openStore(file, { log = console } = {}) {
   const { DatabaseSync } = await openSqlite();
   mkdirSync(path.dirname(file), { recursive: true });
-
-  const connect = () => {
-    const db = new DatabaseSync(file);
-    try {
-      db.exec("PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-      db.exec(SCHEMA);
-      return db;
-    } catch (error) {
-      db.close();
-      throw error;
-    }
-  };
-
+  const token = randomUUID();
   let db;
-  try {
-    db = connect();
-  } catch (error) {
-    if (!/not a database|malformed/i.test(error.message) || !existsSync(file)) throw error;
-    const aside = `${file}.damaged-${Date.now()}`;
-    renameSync(file, aside);
-    log.warn(`[store] ${path.basename(file)} is damaged. Kept it as ${path.basename(aside)} and started a new one.`);
-    db = connect();
+  let sql;
+  let evicted = false;
+  let complainedAt = 0;
+
+  function complain(text) {
+    if (Date.now() - complainedAt < COMPLAIN_MS) return;
+    complainedAt = Date.now();
+    log.warn(`[store] ${text}`);
   }
 
-  const insertSave = db.prepare("INSERT INTO saves (version, village, day, saved_at, data) VALUES (?, ?, ?, ?, ?)");
-  const pruneSaves = db.prepare(
-    "DELETE FROM saves WHERE version = ? AND village = ? AND id NOT IN (SELECT id FROM saves WHERE version = ? AND village = ? ORDER BY id DESC LIMIT ?)",
-  );
-  const readSaves = db.prepare("SELECT id, village, data FROM saves WHERE version = ? ORDER BY id DESC LIMIT ?");
-  const countForeign = db.prepare("SELECT COUNT(*) AS n FROM saves WHERE version <> ?");
-  const insertEvent = db.prepare("INSERT INTO chronicle (village, type, day, data, at) VALUES (?, ?, ?, ?, ?)");
-  const pruneEvents = db.prepare("DELETE FROM chronicle WHERE id <= (SELECT MAX(id) FROM chronicle) - ?");
+  function connect() {
+    const fresh = new DatabaseSync(file);
+    try {
+      fresh.exec("PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+      fresh.exec(SCHEMA);
+      fresh.exec("BEGIN IMMEDIATE");
+      const holder = keeperOf(fresh);
+      if (holder && holder.token !== token) throw new VillageInUse(file, holder);
+      fresh.prepare("INSERT OR REPLACE INTO keeper (id, token, pid, machine, beat) VALUES (1, ?, ?, ?, ?)").run(token, process.pid, os.hostname(), Date.now());
+      fresh.exec("COMMIT");
+      sql = {
+        insertSave: fresh.prepare("INSERT INTO saves (version, village, day, saved_at, data) VALUES (?, ?, ?, ?, ?)"),
+        pruneSaves: fresh.prepare(
+          "DELETE FROM saves WHERE version = ? AND village = ? AND id NOT IN (SELECT id FROM saves WHERE version = ? AND village = ? ORDER BY id DESC LIMIT ?)",
+        ),
+        insertDay: fresh.prepare("INSERT OR IGNORE INTO keepsakes (version, village, day, saved_at, data) VALUES (?, ?, ?, ?, ?)"),
+        pruneDays: fresh.prepare(
+          "DELETE FROM keepsakes WHERE version = ? AND village = ? AND day NOT IN (SELECT day FROM keepsakes WHERE version = ? AND village = ? ORDER BY day DESC LIMIT ?)",
+        ),
+        insertEvent: fresh.prepare("INSERT INTO chronicle (village, type, day, data, at) VALUES (?, ?, ?, ?, ?)"),
+        pruneEvents: fresh.prepare("DELETE FROM chronicle WHERE id <= (SELECT MAX(id) FROM chronicle) - ?"),
+        beat: fresh.prepare("UPDATE keeper SET beat = ? WHERE id = 1 AND token = ?"),
+        leave: fresh.prepare("DELETE FROM keeper WHERE token = ?"),
+      };
+      db = fresh;
+    } catch (error) {
+      fresh.close();
+      throw error;
+    }
+  }
+
+  function setAside(why) {
+    const stamp = Date.now();
+    try {
+      db?.close();
+    } catch {}
+    db = null;
+    for (const suffix of ["", "-wal", "-shm"]) if (existsSync(file + suffix)) renameSync(file + suffix, `${file}.damaged-${stamp}${suffix}`);
+    log.warn(`[store] ${path.basename(file)} is damaged (${why}). Kept it as ${path.basename(file)}.damaged-${stamp} and started a new one.`);
+    connect();
+  }
+
+  function renew(error) {
+    if (!BROKEN.test(error.message)) return false;
+    try {
+      setAside(error.message);
+      return true;
+    } catch (failure) {
+      complain(`could not start a new database: ${failure.message}`);
+      return false;
+    }
+  }
+
+  try {
+    connect();
+  } catch (error) {
+    if (!BROKEN.test(error.message) || !existsSync(file)) throw error;
+    setAside(error.message);
+  }
 
   let pending = [];
   let open = true;
+  let beatAt = Date.now();
+  let damaged = null;
 
-  function transaction(work) {
-    db.exec("BEGIN IMMEDIATE");
+  function write(work) {
+    if (evicted) return false;
     try {
-      work();
-      db.exec("COMMIT");
-      return true;
-    } catch (error) {
+      if (!existsSync(file)) {
+        try {
+          db.close();
+        } catch {}
+        connect();
+        log.warn(`[store] ${path.basename(file)} had disappeared. Writing a new one.`);
+      }
+      db.exec("BEGIN IMMEDIATE");
       try {
-        db.exec("ROLLBACK");
-      } catch {}
-      log.warn(`[store] write failed: ${error.message}`);
+        if (sql.beat.run(Date.now(), token).changes === 0) {
+          evicted = true;
+          throw new Error("another server took over this village. This one no longer saves");
+        }
+        beatAt = Date.now();
+        work();
+        db.exec("COMMIT");
+        return true;
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {}
+        throw error;
+      }
+    } catch (error) {
+      if (renew(error)) return write(work);
+      complain(`not saved: ${explainWrite(error)}`);
       return false;
     }
   }
 
   function flush() {
-    if (!open || pending.length === 0) return;
+    if (!open || (pending.length === 0 && Date.now() - beatAt < BEAT_MS)) return;
     const batch = pending;
     pending = [];
-    try {
-      const written = transaction(() => {
-        for (const e of batch) insertEvent.run(e.village, e.type, e.day, e.data, e.at);
-      });
-      if (!written) pending = batch.concat(pending).slice(-2000);
-    } catch (error) {
-      pending = batch.concat(pending).slice(-2000);
-      log.warn(`[store] busy: ${error.message}`);
-    }
+    const written = write(() => {
+      for (const e of batch) sql.insertEvent.run(e.village, e.type, e.day, e.data, e.at);
+    });
+    if (!written) pending = batch.concat(pending).slice(-2000);
   }
 
   const timer = setInterval(flush, FLUSH_MS);
   timer.unref();
 
+  function* candidates() {
+    const sources = [
+      ["saves", "SELECT id AS key FROM saves WHERE version = ? ORDER BY id DESC LIMIT 40", "SELECT village, data FROM saves WHERE id = ?"],
+      ["keepsakes", "SELECT rowid AS key FROM keepsakes WHERE version = ? ORDER BY saved_at DESC, day DESC LIMIT 40", "SELECT village, data FROM keepsakes WHERE rowid = ?"],
+    ];
+    for (const [table, listing, reading] of sources) {
+      let keys;
+      try {
+        keys = db.prepare(listing).all(SAVE_VERSION);
+      } catch (error) {
+        log.warn(`[store] ${table} cannot be listed: ${error.message}`);
+        damaged ??= error;
+        continue;
+      }
+      if (!keys.length) return;
+      for (const { key } of keys) {
+        try {
+          const row = db.prepare(reading).get(key);
+          const data = JSON.parse(row.data);
+          if (data && typeof data === "object") yield { village: row.village, data };
+        } catch (error) {
+          if (BROKEN.test(error.message)) damaged ??= error;
+          log.warn(`[store] save #${key} is unreadable, trying an older one`);
+        }
+      }
+    }
+  }
+
   return {
     persistent: true,
     file,
     load() {
-      for (const row of readSaves.all(SAVE_VERSION, 20)) {
-        try {
-          const data = JSON.parse(row.data);
-          if (data && typeof data === "object") return { village: row.village, data };
-        } catch {
-          log.warn(`[store] save #${row.id} is unreadable, trying an older one`);
-        }
+      const found = candidates();
+      const following = () => {
+        const { value, done } = found.next();
+        return done ? null : { ...value, older: following };
+      };
+      const newest = following();
+      if (damaged) {
+        const rest = [...found];
+        renew(damaged);
+        damaged = null;
+        const chain = (n) => (rest[n] ? { ...rest[n], older: () => chain(n + 1) } : null);
+        return newest && { ...newest, older: () => chain(0) };
       }
-      const foreign = countForeign.get(SAVE_VERSION).n;
+      if (newest) return newest;
+      const foreign = db.prepare("SELECT COUNT(*) AS n FROM saves WHERE version <> ?").get(SAVE_VERSION).n;
       const legacy = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('citizens', 'kv')").get().n;
       if (foreign || legacy) log.warn("[store] found a village from another version. Leaving it untouched and founding a new one.");
       return null;
@@ -168,16 +308,13 @@ export async function openStore(file, { log = console } = {}) {
     save(village, day, data) {
       if (!open) return false;
       const body = JSON.stringify(data);
-      try {
-        return transaction(() => {
-          insertSave.run(SAVE_VERSION, village, Math.floor(day) || 0, Date.now(), body);
-          pruneSaves.run(SAVE_VERSION, village, SAVE_VERSION, village, KEEP_SAVES);
-          pruneEvents.run(KEEP_EVENTS);
-        });
-      } catch (error) {
-        log.warn(`[store] save skipped: ${error.message}`);
-        return false;
-      }
+      const today = Math.floor(day) || 0;
+      return write(() => {
+        sql.insertSave.run(SAVE_VERSION, village, today, Date.now(), body);
+        sql.pruneSaves.run(SAVE_VERSION, village, SAVE_VERSION, village, KEEP_SAVES);
+        if (sql.insertDay.run(SAVE_VERSION, village, today, Date.now(), body).changes) sql.pruneDays.run(SAVE_VERSION, village, SAVE_VERSION, village, KEEP_DAYS);
+        sql.pruneEvents.run(KEEP_EVENTS);
+      });
     },
     logEvent(village, event) {
       if (!open || NOISY_EVENTS.has(event.type)) return;
@@ -200,10 +337,22 @@ export async function openStore(file, { log = console } = {}) {
         where.push("id < ?");
         args.push(before);
       }
-      const rows = db
-        .prepare(`SELECT id, type, day, data, at FROM chronicle ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`)
-        .all(...args, clampLimit(limit));
-      return rows.reverse().map((row) => ({ ...row, data: JSON.parse(row.data) }));
+      let rows = [];
+      try {
+        rows = db
+          .prepare(`SELECT id, type, day, data, at FROM chronicle ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`)
+          .all(...args, clampLimit(limit));
+      } catch (error) {
+        renew(error);
+        complain(`the chronicle could not be read: ${error.message}`);
+      }
+      return rows.reverse().flatMap((row) => {
+        try {
+          return [{ ...row, data: JSON.parse(row.data) }];
+        } catch {
+          return [];
+        }
+      });
     },
     flush,
     close() {
@@ -211,7 +360,12 @@ export async function openStore(file, { log = console } = {}) {
       flush();
       open = false;
       clearInterval(timer);
-      db.close();
+      try {
+        sql.leave.run(token);
+        db.close();
+      } catch (error) {
+        log.warn(`[store] closing: ${error.message}`);
+      }
     },
   };
 }

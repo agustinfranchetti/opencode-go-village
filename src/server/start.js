@@ -38,7 +38,7 @@ export async function startServer({ host, port = 3000, address = "127.0.0.1", al
   const ws = createWs({ server, guard, host, log });
   const bound = await listen(server, port, address);
   server.on("error", (error) => log.error(`[http] ${error.message}`));
-  host.connect(ws.broadcast);
+  host.connect(ws.broadcast, () => ws.size);
   host.start();
 
   const shown = isLoopback(address) || address === "0.0.0.0" || address === "::" ? "localhost" : address;

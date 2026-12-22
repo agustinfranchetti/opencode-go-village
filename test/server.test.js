@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import { register } from "node:module";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -9,6 +10,13 @@ import { setTimeout as wait } from "node:timers/promises";
 import WebSocket from "ws";
 import { createHost } from "../src/server/host.js";
 import { POWERS } from "../src/shared/content.js";
+import { mend } from "../src/server/repair.js";
+import { WS_CLIENTS } from "../src/server/protocol.js";
+import { applyPower } from "../src/divine/powers.js";
+import { createRivalGod } from "../src/divine/RivalGod.js";
+import { interpretLocally, interpretWill } from "../src/divine/interpret.js";
+import { createVigil } from "../src/divine/vigil.js";
+import { createSim } from "../src/sim/Sim.js";
 import { explainListenError, startServer } from "../src/server/start.js";
 import { createVillageFounder } from "../src/server/village.js";
 import { SAVE_VERSION, createMemoryStore, openSqlite, openStore } from "../src/store/Store.js";
@@ -56,6 +64,7 @@ function stubSim({ seed = "stub", saved = null } = {}) {
       sim.time += dt;
     },
     citizen: (id) => citizens.find((c) => c.id === id),
+    attend: () => ({ ok: true }),
     playerSay(id, text) {
       sim.said.push([id, text]);
       return { ok: true };
@@ -105,6 +114,9 @@ function stubModules() {
   };
 }
 
+const villages = [];
+after(() => Promise.allSettled(villages.map((running) => running.close())));
+
 async function boot({ store = createMemoryStore(), saved = null, modules = stubModules(), overrides = {} } = {}) {
   const found = createVillageFounder({ config: { language: "es", seed: "abc" }, gateway: null, budget: null, modules, log: quiet });
   const host = createHost({
@@ -121,6 +133,7 @@ async function boot({ store = createMemoryStore(), saved = null, modules = stubM
   });
   await host.open(saved);
   const running = await startServer({ host, port: 0, log: quiet });
+  villages.push(running);
   return { host, running, url: running.url.replace("localhost", "127.0.0.1"), store };
 }
 
@@ -170,7 +183,9 @@ describe("http", () => {
   test("serves the page, shared code and three with a policy", async () => {
     const page = await fetch(village.url);
     assert.equal(page.status, 200);
-    assert.match(page.headers.get("content-security-policy"), /script-src 'self'/);
+    const policy = page.headers.get("content-security-policy");
+    assert.match(policy, /script-src 'self' 'sha256-[^']+';/);
+    assert.match(policy, new RegExp(`connect-src 'self' ws://${new URL(village.url).host} wss://${new URL(village.url).host};`));
     assert.equal((await fetch(`${village.url}/shared/content.js`)).status, 200);
     assert.equal((await fetch(`${village.url}/vendor/three/build/three.module.js`)).status, 200);
     const again = await fetch(`${village.url}/shared/content.js`, { headers: { "if-none-match": (await fetch(`${village.url}/shared/content.js`)).headers.get("etag") } });
@@ -240,6 +255,8 @@ describe("http", () => {
 
   test("talk, rival, speed and avatar", async () => {
     assert.equal((await post(`${village.url}/api/say`, { to: "v1", text: "hola" })).status, 200);
+    assert.equal((await post(`${village.url}/api/attend`, { to: "v1" })).status, 200);
+    assert.equal((await post(`${village.url}/api/attend`, { to: "nobody" })).status, 404);
     assert.deepEqual(village.host.village.sim.said, [["v1", "hola"]]);
     assert.equal((await post(`${village.url}/api/say`, { to: "v2", text: "hola" })).status, 409);
     assert.equal((await (await post(`${village.url}/api/god/chat`, { text: "¿quién sos?" })).json()).reply, "oí: ¿quién sos?");
@@ -286,6 +303,90 @@ describe("live", () => {
     await running.close();
   });
 
+  test("an order still being read when the village changes is not carried out in the new one", async () => {
+    let answer;
+    const { host, running, url } = await boot({ overrides: { interpretWill: () => new Promise((resolve) => (answer = resolve)) } });
+    const order = post(`${url}/api/will`, { text: "matá a todos" });
+    while (!answer) await wait(5);
+    await post(`${url}/api/reset`, { seed: "otra" });
+    answer({ actions: [{ power: "kill", citizen: "all" }], note: "", source: "model" });
+    assert.equal((await order).status, 409);
+    assert.deepEqual(host.village.sim.drainPatch(), {});
+    await running.close();
+  });
+
+  test("with nobody watching the village goes on without its models, and they return with the player", async () => {
+    const calls = { full: 0, paused: 0, alone: [] };
+    const modules = stubModules();
+    const rival = modules.createRivalGod();
+    modules.createMind = () => ({ attach() {}, stop() {}, update: () => calls.full++, updatePaused: () => calls.paused++ });
+    modules.createRivalGod = () => ({ ...rival, update: (_, { alone }) => calls.alone.push(alone) });
+    const { host, running, url } = await boot({ modules, overrides: { restAfter: 60 } });
+    await wait(250);
+    assert.ok(calls.paused > 0);
+    assert.equal(calls.alone.at(-1), true);
+    assert.ok(host.village.sim.stepped > 0);
+    assert.equal(host.village.sim.mind, null);
+    const client = connect(url);
+    await client.opened;
+    await wait(120);
+    const before = calls.full;
+    await wait(120);
+    assert.ok(calls.full > before);
+    assert.equal(host.village.sim.mind, host.village.mind);
+    client.ws.close();
+    await running.close();
+  });
+
+  test("a village that cannot step goes back to its last good save, and is paused if that fails too", async () => {
+    const modules = stubModules();
+    let hopeless = false;
+    modules.createSim = (options) => Object.assign(stubSim(options), { explode: hopeless });
+    const { host, running, url } = await boot({ modules });
+    host.village.sim.time = 42;
+    assert.equal(host.saveNow(), true);
+    const client = connect(url);
+    await client.opened;
+    host.village.sim.explode = true;
+    for (let n = 0; n < 80; n++) host.step();
+    await client.until((m) => m.type === "init" && m.data.time >= 42 && client.messages.indexOf(m) > 0);
+    assert.equal(host.village.restored, true);
+    hopeless = true;
+    host.village.sim.explode = true;
+    for (let round = 0; round < 6 && !host.village.sim.paused; round++) {
+      for (let n = 0; n < 70; n++) host.step();
+      await wait(20);
+    }
+    assert.equal(host.village.sim.paused, true);
+    assert.equal((await fetch(`${url}/api/health`)).status, 200);
+    client.ws.close();
+    await running.close();
+  });
+
+  test("the clock of a machine that slept does not make the village race", async () => {
+    const { host, running } = await boot();
+    const before = host.village.sim.stepped;
+    const { now } = performance;
+    performance.now = () => now.call(performance) + 8 * 3600_000;
+    try {
+      host.step();
+    } finally {
+      performance.now = now;
+    }
+    assert.ok(host.village.sim.stepped - before <= 0.3);
+    await running.close();
+  });
+
+  test("too many windows are turned away, and the rest keep going", async () => {
+    const { running, url } = await boot();
+    const crowd = Array.from({ length: WS_CLIENTS }, () => connect(url));
+    await Promise.all(crowd.map((c) => c.opened));
+    await assert.rejects(connect(url).opened, /503/);
+    await Promise.all(crowd.map((c) => c.until((m) => m.type === "tick")));
+    crowd.forEach((c) => c.ws.close());
+    await running.close();
+  });
+
   test("a sim that throws does not take the server down", async () => {
     const { host, running, url } = await boot();
     host.village.sim.explode = true;
@@ -308,6 +409,28 @@ describe("live", () => {
     client.ws.terminate();
     await wait(80);
     assert.deepEqual(sim.inputs.at(-1), { dx: 0, dy: 0, run: false });
+    await running.close();
+  });
+
+  test("a body nobody holds leaves the village, and one that is held stays", async () => {
+    const { host, running, url } = await boot({ overrides: { leaveAfter: 250 } });
+    const { avatar } = host.village.sim;
+    const watcher = connect(url);
+    await watcher.opened;
+    await post(`${url}/api/avatar`, { enter: { form: "giant" } });
+    await wait(600);
+    assert.equal(avatar.active, false);
+
+    const player = connect(url);
+    await player.opened;
+    await post(`${url}/api/avatar`, { enter: { form: "human" } });
+    player.ws.send(JSON.stringify({ type: "avatar", data: { dx: 0, dy: 0 } }));
+    await wait(600);
+    assert.equal(avatar.active, true);
+    player.ws.terminate();
+    await wait(600);
+    assert.equal(avatar.active, false);
+    watcher.ws.close();
     await running.close();
   });
 
@@ -408,6 +531,74 @@ describe("store", () => {
     again.close();
   });
 
+  test("an older save is woken when the newest one is unusable", async () => {
+    const store = await openStore(path.join(folder, "older.db"), { log: quiet });
+    store.save("v", 1, { sim: { time: 5 } });
+    store.save("v", 2, { sim: { time: 9, bad: true } });
+    const modules = stubModules();
+    modules.createSim = (options) => {
+      if (options.saved?.bad) throw new Error("incompatible");
+      return stubSim(options);
+    };
+    const village = await boot({ modules, store, saved: store.load() });
+    assert.equal(village.host.village.restored, true);
+    assert.equal(village.host.village.id, "v");
+    await village.running.close();
+    store.close();
+  });
+
+  test("one day of each of the last five is kept apart", async () => {
+    const file = path.join(folder, "days.db");
+    const store = await openStore(file, { log: quiet });
+    for (let day = 1; day <= 9; day++) for (let n = 0; n < 4; n++) store.save("v", day, { day, n });
+    store.close();
+    const { DatabaseSync } = await openSqlite();
+    const db = new DatabaseSync(file);
+    assert.deepEqual(db.prepare("SELECT day FROM keepsakes ORDER BY day").all().map((row) => row.day), [5, 6, 7, 8, 9]);
+    db.exec("UPDATE saves SET data = '{'");
+    db.close();
+    const again = await openStore(file, { log: quiet });
+    assert.equal(again.load().data.day, 9);
+    again.close();
+  });
+
+  test("pages damaged in the middle do not stop the start or the next save", async () => {
+    for (const [at, size] of [[4096, 4096], [60000, 300000]]) {
+      const file = path.join(folder, `torn-${at}.db`);
+      const store = await openStore(file, { log: quiet });
+      for (let day = 1; day < 8; day++) store.save("v", day, { day, pad: "y".repeat(150000) });
+      store.close();
+      const handle = openSync(file, "r+");
+      writeSync(handle, Buffer.alloc(size, 0xab), 0, size, at);
+      closeSync(handle);
+      const again = await openStore(file, { log: quiet });
+      again.load();
+      assert.equal(again.save("v", 9, { day: 9 }), true);
+      assert.equal(again.load().data.day, 9);
+      again.close();
+    }
+  });
+
+  test("a second server is turned away, and a killed one leaves its village whole", async () => {
+    const file = path.join(folder, "shared.db");
+    const script = `import { openStore } from ${JSON.stringify(new URL("../src/store/Store.js", import.meta.url).href)};
+      const store = await openStore(${JSON.stringify(file)});
+      const pad = "x".repeat(400000);
+      store.save("v", 1, { n: 0, pad });
+      console.log("ready");
+      for (let n = 1; ; n++) store.save("v", 1, { n, pad });`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    await assert.rejects(openStore(file, { log: quiet }), { code: "VILLAGE_IN_USE" });
+    await wait(150);
+    const gone = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await gone;
+    const store = await openStore(file, { log: quiet });
+    assert.equal(store.load().data.pad.length, 400000);
+    store.close();
+  });
+
   test("an unusable save founds a new village instead of failing", async () => {
     const modules = stubModules();
     modules.createSim = (options) => {
@@ -427,6 +618,90 @@ describe("store", () => {
     assert.equal(store.save("v", 1, {}), true);
     store.close();
     assert.ok(readdirSync(folder).some((name) => name.startsWith("junk.db.damaged-")));
+  });
+});
+
+describe("a real village", () => {
+  const modules = { buildRoster: () => ({ citizens: [], godModel: null }), createSim, createMind: () => ({ attach() {}, stop() {}, update() {}, canThink: () => false }), createRivalGod };
+
+  test("broken numbers are mended and never reach the save", async () => {
+    const sim = createSim({ seed: 3 });
+    sim.step(20);
+    const [one, two] = sim.citizens;
+    one.x = NaN;
+    two.needs.food = NaN;
+    two.mood = Infinity;
+    sim.wildlife.animals[0].x = NaN;
+    const herd = sim.wildlife.animals.length;
+    const { time } = sim;
+    sim.time = NaN;
+    assert.equal(mend(sim, time), 5);
+    assert.equal(sim.time, time);
+    assert.equal(sim.wildlife.animals.length, herd - 1);
+    sim.step(30);
+    assert.ok(sim.citizens.every((c) => Number.isFinite(c.x) && Number.isFinite(c.mood) && Object.values(c.needs).every(Number.isFinite)));
+    assert.equal(mend(sim, time), 0);
+  });
+
+  test("an order that waits is kept in the save and carried out when its moment comes", async () => {
+    const place = mkdtempSync(path.join(os.tmpdir(), "village-"));
+    const store = await openStore(path.join(place, "village.db"), { log: quiet });
+    const waiting = { ...modules, createVigil: (options) => createVigil({ ...options, read: interpretLocally }) };
+    const village = await boot({ store, modules: waiting, overrides: { applyPower, interpretWill } });
+    const reply = await (await post(`${village.url}/api/will`, { text: "cuando sea de noche, que nieve" })).json();
+    assert.equal(reply.ok, true);
+    assert.deepEqual(reply.results, []);
+    assert.match(reply.note, /Anotado/);
+    assert.equal(reply.pending.length, 1);
+    assert.equal(village.host.saveNow(), true);
+    await village.running.close();
+
+    const later = await boot({ store, saved: store.load(), modules: waiting, overrides: { applyPower, interpretWill } });
+    const { sim } = later.host.village;
+    const told = [];
+    sim.on((event) => event.type === "vigil" && told.push(event.text));
+    assert.equal(later.host.village.vigil.list().length, 1);
+    applyPower(sim, { power: "time", hour: 22 });
+    for (let n = 0; n < 200 && !told.length; n++) await wait(50);
+    assert.equal(sim.climate.weather, "snow");
+    assert.match(told[0], /cuando sea de noche/);
+    assert.equal(later.host.village.vigil.list().length, 0);
+    await later.running.close();
+    store.close();
+    rmSync(place, { recursive: true, force: true });
+  });
+
+  test("a mind that throws leaves the villagers living by instinct", async () => {
+    const throwing = () => {
+      throw new Error("no head");
+    };
+    const village = await boot({ modules: { ...modules, createMind: () => ({ attach() {}, stop: throwing, update: throwing, status: throwing, serialize: throwing, canThink: () => false }) }, overrides: { applyPower } });
+    const { time } = village.host.village.sim;
+    await wait(300);
+    assert.ok(village.host.village.sim.time > time);
+    assert.equal((await fetch(`${village.url}/api/status`)).status, 200);
+    await village.running.close();
+  });
+
+  test("hostile text in every field stays text", async () => {
+    const village = await boot({ modules, overrides: { applyPower } });
+    const nasty = `<img src=x onerror=alert(1)>'); DROP TABLE saves;--\u0000$(id)`;
+    for (const body of [
+      { power: "spawn_villager", name: nasty, trait: nasty, __proto__x: 1 },
+      { power: "law", text: nasty }, { power: "omen", text: nasty }, { power: "whisper", citizen: "v1", text: nasty },
+      { power: "build", kind: "house", name: nasty }, { power: "build", kind: "constructor" }, { power: "need", citizen: "v1", need: "__proto__", amount: 1 },
+      { power: "stock", item: "__proto__", amount: 5 }, { power: "give", citizen: "v1", item: "constructor", amount: 5 }, { power: "persona", citizen: "v1", name: nasty, trait: nasty },
+      { power: "destroy", target: "../../etc/passwd" }, { power: "command", citizen: "v1", action: { action: "__proto__", place: "constructor" } }, { power: "terraform", mode: "toString", x: 1e308, y: -1e308, radius: 1e308 },
+    ]) assert.ok((await post(`${village.url}/api/power`, body)).status < 500, JSON.stringify(body));
+    const raw = '{"power":"weather","weather":"rain","__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}}}';
+    assert.equal((await post(`${village.url}/api/power`, raw)).status, 200);
+    assert.equal({}.polluted, undefined);
+    const { sim } = village.host.village;
+    assert.ok(sim.citizens.every((c) => !/[<>]/.test(c.name + c.trait)));
+    assert.ok(![...sim.world.buildings.values()].some((b) => /[<>]/.test(b.name ?? "")));
+    assert.ok(Number.isFinite(sim.stock.get("wood")));
+    assert.equal(mend(sim, sim.time), 0);
+    await village.running.close();
   });
 });
 

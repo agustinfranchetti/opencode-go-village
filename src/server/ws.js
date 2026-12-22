@@ -1,6 +1,6 @@
 import { WebSocketServer } from "ws";
 import {
-  INPUT_PER_SECOND, WS_DROP_BYTES, WS_PAYLOAD_LIMIT, WS_SKIP_TICK_BYTES, encode, isObject, parseAvatarInput,
+  INPUT_PER_SECOND, WS_CLIENTS, WS_DROP_BYTES, WS_PAYLOAD_LIMIT, WS_SKIP_TICK_BYTES, encode, isObject, parseAvatarInput,
 } from "./protocol.js";
 
 const HEARTBEAT_MS = 20000;
@@ -13,6 +13,10 @@ export function createWs({ server, guard, host, log = console }) {
     socket.on("error", () => socket.destroy());
     if (!guard.hostAllowed(req) || !guard.originAllowed(req)) {
       socket.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
+      return;
+    }
+    if (wss.clients.size >= WS_CLIENTS) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n");
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));

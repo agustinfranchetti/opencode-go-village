@@ -12,8 +12,8 @@ const TERRAFORM = {
   en: { raise: "raised the earth", lower: "sank the earth", water: "opened the waters", land: "drew land from the water", sand: "turned the ground to sand", fertile: "made the earth fertile", rock: "turned the ground to stone" },
 };
 const NEED_LINES = {
-  es: { food: ["llené la panza", "hice pasar hambre"], energy: ["devolví las fuerzas", "quité las fuerzas"], social: ["di compañía", "hice sentir soledad"], purpose: ["di propósito", "quité el propósito"], mood: ["alegré el corazón", "entristecí el corazón"], all: ["colmé de todo", "maldije el cuerpo"] },
-  en: { food: ["filled the belly", "brought hunger"], energy: ["gave back strength", "took away strength"], social: ["gave company", "brought loneliness"], purpose: ["gave purpose", "took away purpose"], mood: ["gladdened the heart", "saddened the heart"], all: ["filled every need", "cursed the body"] },
+  es: { food: ["llené la panza", "hice pasar hambre"], energy: ["devolví las fuerzas", "quité las fuerzas"], social: ["di compañía", "hice sentir soledad"], purpose: ["di propósito", "quité el propósito"], mood: ["alegré el corazón", "entristecí el corazón"], health: ["devolví la salud", "mandé la fiebre"], all: ["colmé de todo", "maldije el cuerpo"] },
+  en: { food: ["filled the belly", "brought hunger"], energy: ["gave back strength", "took away strength"], social: ["gave company", "brought loneliness"], purpose: ["gave purpose", "took away purpose"], mood: ["gladdened the heart", "saddened the heart"], health: ["restored the health", "cursed with fever the body"], all: ["filled every need", "cursed the body"] },
 };
 
 const lang = (language) => (language === "en" ? "en" : "es");
@@ -48,12 +48,12 @@ export function animalLabel(kind, count, language) {
 const LINES = {
   es: {
     spawn_animal: (p) => `mandé ${animalLabel(p.species, p.count, "es")}`,
-    spawn_villager: (p) => `traje al mundo a ${joinNames(p.names ?? [p.name], "es")}`,
+    spawn_villager: (p) => (p.parents ? `les di ${p.count > 1 ? `${p.count} hijos` : "un hijo"} a ${joinNames(p.parents.map((n) => n.split(" ")[0]), "es")}` : `traje al mundo a ${joinNames(p.names ?? [p.name], "es")}`),
     plant: (p) => `hice brotar ${p.count === 1 ? NODES.es[p.node][0] : `${p.count} ${NODES.es[p.node][1]}`}`,
     terraform: (p) => TERRAFORM.es[p.mode],
     build: (p) => `levanté ${buildingLabel(p.kind, "es", p.name)}`,
     finish_building: (p) => (p.building === "all" ? "terminé todas las obras" : `terminé ${buildingLabel(p.kind, "es", p.name)}`),
-    destroy: (p, r) => (r.names ? `maté a ${joinNames(r.names, "es")}` : p.kind ? `destruí ${p.count > 1 ? `${p.count} edificios` : buildingLabel(p.kind, "es", p.name)}` : PLURALS.es[p.target] ? `borré ${animalLabel(p.target, p.count, "es")}` : `borré ${p.count} ${NODES.es[p.target]?.[1] ?? "cosas"}`),
+    destroy: (p, r) => (r.names ? `maté a ${joinNames(r.names, "es")}` : p.kind ? `${p.fire ? "prendí fuego a" : "destruí"} ${p.count > 1 ? `${p.count} edificios` : buildingLabel(p.kind, "es", p.name)}` : PLURALS.es[p.target] ? `${ANIMAL_KINDS[p.target]?.predator ? "eché a" : "borré"} ${animalLabel(p.target, p.count, "es")}` : `borré ${p.count} ${NODES.es[p.target]?.[1] ?? "cosas"}`),
     lightning: (p, r, s) => (r.hitCitizens?.length ? `descargué un rayo sobre ${whoIs(s, r.hitCitizens, "es")}` : r.burned ? `descargué un rayo y ardieron ${r.burned} plantas` : "descargué un rayo"),
     meteor: (p, r) => `arrojé un meteorito${r.killed?.length ? ` y murieron ${r.killed.length}` : ""}`,
     weather: (p) => ({ clear: "despejé el cielo", cloudy: "cubrí el cielo de nubes", rain: "traje lluvia", storm: "desaté una tormenta", snow: "hice nevar", fog: "bajé la niebla" })[p.weather],
@@ -76,12 +76,12 @@ const LINES = {
   },
   en: {
     spawn_animal: (p) => `sent ${animalLabel(p.species, p.count, "en")}`,
-    spawn_villager: (p) => `brought ${joinNames(p.names ?? [p.name], "en")} into the world`,
+    spawn_villager: (p) => (p.parents ? `gave ${p.count > 1 ? `${p.count} children` : "a child"} to ${joinNames(p.parents.map((n) => n.split(" ")[0]), "en")}` : `brought ${joinNames(p.names ?? [p.name], "en")} into the world`),
     plant: (p) => `made ${p.count === 1 ? NODES.en[p.node][0] : `${p.count} ${NODES.en[p.node][1]}`} grow`,
     terraform: (p) => TERRAFORM.en[p.mode],
     build: (p) => `raised ${buildingLabel(p.kind, "en", p.name)}`,
     finish_building: (p) => (p.building === "all" ? "finished every building site" : `finished ${buildingLabel(p.kind, "en", p.name)}`),
-    destroy: (p, r) => (r.names ? `killed ${joinNames(r.names, "en")}` : p.kind ? `destroyed ${p.count > 1 ? `${p.count} buildings` : buildingLabel(p.kind, "en", p.name)}` : PLURALS.en[p.target] ? `erased ${animalLabel(p.target, p.count, "en")}` : `erased ${p.count} ${NODES.en[p.target]?.[1] ?? "things"}`),
+    destroy: (p, r) => (r.names ? `killed ${joinNames(r.names, "en")}` : p.kind ? `${p.fire ? "set fire to" : "destroyed"} ${p.count > 1 ? `${p.count} buildings` : buildingLabel(p.kind, "en", p.name)}` : PLURALS.en[p.target] ? `${ANIMAL_KINDS[p.target]?.predator ? "drove away" : "erased"} ${animalLabel(p.target, p.count, "en")}` : `erased ${p.count} ${NODES.en[p.target]?.[1] ?? "things"}`),
     lightning: (p, r, s) => (r.hitCitizens?.length ? `struck ${whoIs(s, r.hitCitizens, "en")} with lightning` : r.burned ? `hurled lightning and burned ${r.burned} plants` : "hurled lightning"),
     meteor: (p, r) => `hurled a meteor${r.killed?.length ? ` and ${r.killed.length} died` : ""}`,
     weather: (p) => ({ clear: "cleared the sky", cloudy: "covered the sky with clouds", rain: "brought rain", storm: "unleashed a storm", snow: "made it snow", fog: "lowered the fog" })[p.weather],

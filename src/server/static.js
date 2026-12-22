@@ -22,6 +22,7 @@ const MIME = {
   ".webmanifest": "application/manifest+json",
 };
 const COMPRESSIBLE = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".webmanifest"]);
+const SOCKETS = "{sockets}";
 const VENDOR_FOLDERS = ["build", "examples/jsm"];
 
 function inlineScriptHashes(html) {
@@ -36,12 +37,12 @@ function inlineScriptHashes(html) {
 function contentPolicy(html) {
   return [
     "default-src 'self'",
-    `script-src 'self' blob: ${inlineScriptHashes(html).join(" ")}`.trim(),
+    `script-src 'self' ${inlineScriptHashes(html).join(" ")}`.trim(),
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "media-src 'self' data: blob:",
     "font-src 'self' data:",
-    "connect-src 'self' ws: wss: blob: data:",
+    `connect-src 'self' ${SOCKETS}`,
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'none'",
@@ -114,7 +115,7 @@ export function createStatic({ publicDir, sharedDir, threeDir }) {
       etag: entry.etag,
       vary: "accept-encoding",
     };
-    if (entry.policy) headers["content-security-policy"] = entry.policy;
+    if (entry.policy) headers["content-security-policy"] = entry.policy.replace(SOCKETS, `ws://${req.headers.host} wss://${req.headers.host}`);
     if (req.headers["if-none-match"] === entry.etag) {
       res.writeHead(304, headers);
       res.end();

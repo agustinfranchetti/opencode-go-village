@@ -1,5 +1,5 @@
 import {
-  ANIMAL_KINDS, BUILDINGS, CARRY_LIMIT, ITEMS, NEEDS, NODE_KINDS, POWERS, SEASONS, TERRAFORM_MODES, TERRAIN, WEATHERS,
+  ANIMAL_KINDS, BUILDINGS, CARRY_LIMIT, DAY_SECONDS, ITEMS, NEEDS, NODE_KINDS, POWERS, SEASONS, TERRAFORM_MODES, TERRAIN, WEATHERS,
 } from "../shared/content.js";
 import {
   fold, findNumbers, findWords, firstWord, toId, BUILDING_WORDS, HOUR_WORDS, ITEM_WORDS, LAW_WORDS, NEED_WORDS, NODE_WORDS,
@@ -15,8 +15,13 @@ import {
 import { normalizeOrder } from "./orders.js";
 import { startTask } from "../sim/tasks.js";
 import { buildingName, completeBuilding } from "../sim/Construction.js";
-import { relationOf } from "../sim/Citizen.js";
+import { isAdult, relationOf } from "../sim/Citizen.js";
+import { tell } from "../sim/chronicle.js";
+import { feel } from "../sim/feelings.js";
+import { suited } from "../sim/fate/bonds.js";
 import { leaveConversation } from "../sim/social.js";
+import { canBurn, ignite } from "../sim/fate/fire.js";
+import { fallIll, recover } from "../sim/fate/fever.js";
 
 const ALIASES = {
   spawn: "spawn_animal", animals: "spawn_animal", spawn_citizen: "spawn_villager", smite: "lightning", teleport: "move",
@@ -63,6 +68,23 @@ function around(sim, centre, radius) {
   }
   return tiles.sort((a, b) => a.d - b.d);
 }
+
+function alongPath(sim, path, radius) {
+  const tiles = new Map();
+  for (const [i, p] of path.entries()) {
+    const q = path[Math.min(i + 1, path.length - 1)];
+    const steps = Math.max(1, Math.ceil(distance(p, q) / 0.5));
+    for (let n = 0; n < steps; n++) {
+      for (const tile of around(sim, { x: p.x + ((q.x - p.x) * n) / steps, y: p.y + ((q.y - p.y) * n) / steps }, radius)) {
+        const key = `${tile.tx},${tile.ty}`;
+        if (!(tiles.get(key)?.d <= tile.d)) tiles.set(key, tile);
+      }
+    }
+  }
+  return [...tiles.values()];
+}
+
+const pathOf = (sim, raw) => (Array.isArray(raw.points) ? raw.points.slice(0, 60).map((p) => readPoint(sim, { x: p?.x, y: p?.y })).filter(Boolean) : []);
 
 const footprintHas = (b, tx, ty) => tx >= b.x && tx < b.x + b.w && ty >= b.y && ty < b.y + b.h;
 const buildingAt = (sim, x, y) => [...sim.world.buildings.values()].find((b) => footprintHas(b, Math.floor(x), Math.floor(y))) ?? null;
@@ -133,12 +155,40 @@ function spawnAnimal(ctx) {
   });
 }
 
+function expectChild(ctx, parent, partner) {
+  const { sim, raw, who } = ctx;
+  const count = Math.round(numberIn(raw.count, 1, 5, 1));
+  const natural = [parent, partner].some((c) => c.look.gender === "f") && parent.look.gender !== partner.look.gender;
+  const waiting = sim.fate.state.cradles.length;
+  for (let i = 0; i < count; i++) sim.fate.state.cradles.push({ a: parent.id, b: partner.id, natural, due: sim.time + (0.15 + (waiting + i) * 0.05) * DAY_SECONDS });
+  const names = { a: parent.name.split(" ")[0], b: partner.name.split(" ")[0] };
+  tell(sim, "expecting", names, { a: parent.id, b: partner.id, aName: parent.name, bName: partner.name });
+  for (const c of [parent, partner]) {
+    feel(sim, c, "expecting");
+    remember(sim, c, speak(sim, `Vamos a tener una criatura. ${capital(who)} lo quiso así.`, `We are going to have a child. ${capital(who)} willed it.`), 1);
+  }
+  return done({ name: null, parents: [parent.name, partner.name], count, ...spot(parent) }, [parent.id, partner.id], { expecting: true, deed: { kind: "help", strength: 0.7, at: parent } });
+}
+
+function familyOf(ctx) {
+  const { sim, raw } = ctx;
+  const [parent, named] = [raw.parents ?? []].flat().slice(0, 2).map((ref) => resolveCitizen(sim, ref)).filter((c) => c?.alive);
+  if (!parent || !sim.fate || !isAdult(parent)) return null;
+  const fits = (c) => c !== parent && isAdult(c) && !c.cradle;
+  const love = sim.citizen(parent.partnerId);
+  const closest = livingCitizens(sim).filter((c) => fits(c) && !c.parents?.includes(parent.id) && !parent.parents?.includes(c.id)).sort((a, b) => suited(parent, b) - suited(parent, a) || (a.look.gender === parent.look.gender) - (b.look.gender === parent.look.gender) || (parent.relations[b.id]?.affinity ?? 0) - (parent.relations[a.id]?.affinity ?? 0))[0];
+  const partner = [named, love, closest].find((c) => c?.alive && fits(c));
+  return partner ? [parent, partner] : null;
+}
+
 function spawnVillager(ctx) {
   const { sim, raw } = ctx;
+  const family = familyOf(ctx);
+  if (family) return expectChild(ctx, ...family);
   const count = Math.round(numberIn(raw.count, 1, 12, 1));
   const at = readPoint(sim, raw) ?? defaultSpot(sim, "center", 3);
   const born = [];
-  const models = sim.citizens.filter((c) => c.modelId);
+  const models = [...sim.citizens, ...(sim.roster ?? [])].filter((c) => c.modelId);
   const asked = cleanLine(raw.model, 120);
   const known = asked ? models.find((c) => [c.modelId, c.modelName].some((m) => m && fold(m).includes(fold(asked)))) : null;
   for (let i = 0; i < count; i++) {
@@ -147,11 +197,12 @@ function spawnVillager(ctx) {
     let name = cleanLine(raw.name, 40);
     if (!name || i > 0) name = pool.length ? sim.rng.pick(pool) : `${speak(sim, "Peregrino", "Pilgrim")} ${sim.citizens.length + 1}`;
     else if (taken.has(fold(name))) name = `${name} ${["II", "III", "IV", "V", "VI", "VII"].find((s) => !taken.has(fold(`${name} ${s}`))) ?? sim.citizens.length + 1}`;
-    const model = known ?? (asked.includes(":") ? { modelId: asked, modelName: asked.split(":").pop() } : models.length ? sim.rng.pick(models) : {});
+    const model = known ?? (models.length ? sim.rng.pick(models) : {});
     const ground = sim.world.nearestWalkable(at.x + (i ? sim.rng.range(-2, 2) : 0), at.y + (i ? sim.rng.range(-2, 2) : 0), 40) ?? at;
     const citizen = sim.addCitizen({
-      name, modelId: model.modelId, modelName: model.modelName, color: raw.color ?? model.color, x: ground.x, y: ground.y,
+      name, modelId: model.modelId, modelName: model.modelName, color: /^#[0-9a-f]{6}$/i.test(raw.color ?? "") ? raw.color : model.color, x: ground.x, y: ground.y,
       trait: cleanLine(raw.trait, 60) || undefined, bio: cleanLine(raw.bio, 240) || undefined,
+      ...(Number.isFinite(Number(raw.age ?? NaN)) && { age: Math.round(numberIn(raw.age, 4, 90, 30)) }),
     });
     if (!citizen) continue;
     remember(sim, citizen, speak(sim, `Desperté en este valle hecho de luz. ${capital(ctx.who)} me trajo.`, `I woke in this valley, made of light. ${capital(ctx.who)} brought me here.`), 0.9);
@@ -208,18 +259,20 @@ function terraform(ctx) {
   const { sim, raw } = ctx;
   const mode = TERRAFORM_MODES.includes(raw.mode) ? raw.mode : toId(MODE_WORDS, raw.mode);
   if (!mode) return fail("unknown_mode", { asked: raw.mode ?? null, options: TERRAFORM_MODES });
-  const at = readPoint(sim, raw) ?? defaultSpot(sim, "center", 12);
+  const path = pathOf(sim, raw);
+  const at = path.length ? path[Math.floor(path.length / 2)] : readPoint(sim, raw) ?? defaultSpot(sim, "center", 12);
   const radius = numberIn(raw.radius, 0, 16, 3);
+  const cover = (reach) => (path.length > 1 ? alongPath(sim, path, reach) : around(sim, at, reach));
   const amount = numberIn(raw.amount, 0.1, 3, 1.1);
   const world = sim.world;
   const buildingsBefore = new Map(world.buildings);
-  const tiles = around(sim, at, Math.max(0.7, radius));
+  const tiles = cover(Math.max(0.7, radius));
   const reach = Math.max(1, radius + 0.7);
   const falloffAt = (d) => { const s = clamp(1 - d / reach, 0, 1); return s * s * (3 - 2 * s); };
   const levelled = new Map();
   for (const b of world.buildings.values()) {
     const c = buildingCentre(b);
-    levelled.set(b.id, falloffAt(Math.hypot(c.x - at.x, c.y - at.y)));
+    levelled.set(b.id, falloffAt(Math.min(...(path.length > 1 ? path : [at]).map((p) => Math.hypot(c.x - p.x, c.y - p.y)))));
   }
   const changed = new Set();
   const touched = new Set();
@@ -264,7 +317,7 @@ function terraform(ctx) {
   }
   if (!changed.size) return fail("nothing_changed", { mode, ...spot(at) });
   if (mode === "water" && radius >= 1.5) {
-    for (const { tx, ty } of around(sim, at, radius + 1.6)) {
+    for (const { tx, ty } of cover(radius + 1.6)) {
       const terrain = terrainOf(sim, tx, ty);
       if (isWaterTerrain(terrain) || buildingAt(sim, tx, ty) || heightOf(sim, tx, ty) < 0.3) continue;
       shape(tx, ty, terrain === TERRAIN.ROCK ? terrain : TERRAIN.SAND, Math.min(heightOf(sim, tx, ty), 0.3));
@@ -284,7 +337,7 @@ function terraform(ctx) {
     raise: ["El suelo se levantó como si respirara.", "The ground rose as if it were breathing."], lower: ["El suelo se hundió bajo nosotros.", "The ground sank beneath us."],
   };
   const [es, en] = lines[mode] ?? ["La tierra cambió de piel.", "The earth changed its skin."];
-  return done({ mode, radius: round(radius), ...spot(at) }, [...moved, ...drowned], {
+  return done({ mode, radius: round(radius), ...spot(at), ...(path.length > 1 && { points: path.map(spot) }) }, [...moved, ...drowned], {
     tiles: changed.size, movedCitizens: moved, lostBuildings: drowned,
     deed: { kind: drowned.length || moved.length ? "harm" : mode === "fertile" ? "help" : "wonder", strength: drowned.length ? 1 : 0.7, at, text: speak(sim, es, en) },
   });
@@ -354,6 +407,7 @@ function finishBuilding(ctx) {
   const { sim, raw, by } = ctx;
   const sites = [...sim.world.buildings.values()].filter((b) => b.status !== "done");
   const ref = raw.building ?? raw.target;
+  if (!sites.length && (!ref || EVERYONE.test(fold(ref)))) return fail("no_sites");
   if (typeof ref === "string" && EVERYONE.test(fold(ref)) && sites.length) {
     for (const s of sites) finishSite(sim, s);
     return done({ building: "all", count: sites.length }, sites.map((s) => s.id), { deed: { kind: "help", strength: 0.8, at: sim.world.center, everywhere: true } });
@@ -389,6 +443,15 @@ function destroy(ctx) {
   };
   const raze = (list, label) => {
     const at = buildingCentre(list[0]);
+    const fuel = raw.fire === true ? list.filter((b) => canBurn(b)) : [];
+    if (fuel.length) {
+      const lit = fuel.filter((b) => ignite(sim, b, "bolt"));
+      for (const b of lit) (b.fire = 0.4, touchBuilding(sim, b));
+      if (!lit.length) return fail("already_burning", { asked: label });
+      return done({ target: label, kind: lit[0].kind, name: lit[0].name ?? null, count: lit.length, fire: true, ...spot(at) }, lit.map((b) => b.id), {
+        deed: { kind: "harm", strength: 1, at, everywhere: lit.length > 3, text: speak(sim, `El fuego prendió solo en ${lit[0].name ?? article(lit[0].kind)}. No fue un accidente.`, `Fire caught by itself at ${lit[0].name ?? `the ${lit[0].kind}`}. It was no accident.`) },
+      });
+    }
     for (const b of list) removeBuilding(sim, b);
     settle(sim);
     return done({ target: label, kind: list[0].kind, name: list[0].name ?? null, count: list.length, ...spot(at) }, list.map((b) => b.id), {
@@ -419,7 +482,11 @@ function destroy(ctx) {
   const origin = point ?? sim.world.center;
   const named = [...sim.world.buildings.values()].find((b) => b.name && fold(b.name) === text.trim());
   if (named) return raze([named], named.id);
-  if (/^(all_buildings|todos los edificios|all buildings)$/.test(text) && sim.world.buildings.size) return raze([...sim.world.buildings.values()], "all_buildings");
+  if (/^(all_buildings|todos los edificios|all buildings)$/.test(text) && sim.world.buildings.size) {
+    const spared = [raw.except ?? []].flat();
+    const doomed = [...sim.world.buildings.values()].filter((b) => !spared.includes(b.id));
+    return doomed.length ? raze(doomed, "all_buildings") : fail("nothing_there", { asked: "all_buildings" });
+  }
   if (/^(all_animals|animales|todos los animales|all animals|animals)$/.test(text)) return wipe([...sim.wildlife.animals], "animals");
   const species = ANIMAL_KINDS[text] ? text : firstWord(SPECIES_WORDS, text);
   if (species === "fish") {
@@ -512,12 +579,22 @@ function meteor(ctx) {
   const splash = world.isWater(at.x, at.y);
   const destroyed = [];
   const damaged = [];
+  const ruins = [];
+  const raze = (b) => {
+    if (b.status === "done") ruins.push(b.name);
+    destroyed.push(b.id);
+  };
   for (const b of [...world.buildings.values()]) {
     const nx = clamp(at.x, b.x, b.x + b.w);
     const ny = clamp(at.y, b.y, b.y + b.h);
     const d = Math.hypot(at.x - nx, at.y - ny);
-    if (d < 2.2) (removeBuilding(sim, b), destroyed.push(b.id));
-    else if (d < 4.2) (damageBuilding(sim, b, 0.55) === "destroyed" ? destroyed : damaged).push(b.id);
+    if (d < 2.2) {
+      raze(b);
+      removeBuilding(sim, b);
+    } else if (d < 4.2) {
+      if (damageBuilding(sim, b, 0.55) === "destroyed") destroyed.push(b.id);
+      else damaged.push(b.id);
+    }
   }
   const burned = burnable(sim, at.x, at.y, 4.2, Object.keys(NODE_KINDS));
   for (const n of burned) world.removeNode(n.id);
@@ -539,7 +616,6 @@ function meteor(ctx) {
       thrown.push(c.id);
     } else fleeing.push(c.id);
     stir(sim, c, { mood: -0.3 });
-    remember(sim, c, speak(sim, `${capital(who)} arrojó una roca de fuego del cielo y la tierra tembló.`, `${capital(who)} hurled a burning rock from the sky and the earth shook.`), 1);
   }
   for (const a of [...sim.wildlife.animals]) if (distance(a, at) < 4) sim.wildlife.hurt(a.id, 99, by);
   let ejecta = 0;
@@ -569,7 +645,7 @@ function meteor(ctx) {
   settle(sim);
   for (const id of killed) mourn(sim, sim.citizen(id), capital(who));
   return done({ ...spot(at), radius: 3 }, [...killed, ...thrown, ...destroyed, ...damaged], {
-    killed, thrown, scattered: fleeing, destroyed, damaged, burned: burned.length, rocks: ejecta, splash,
+    killed, thrown, scattered: fleeing, destroyed, damaged, burned: burned.length, rocks: ejecta, splash, ruins, victims: killed.map((id) => sim.citizen(id).name.split(" ")[0]),
     deed: { kind: "harm", strength: 1, at, everywhere: true },
   });
 }
@@ -676,11 +752,24 @@ function give(ctx) {
 const ITEM_NAMES = { wood: "madera", stone: "piedra", berries: "bayas", fish: "pescado", meat: "carne", wheat: "trigo", meal: "comida" };
 const itemName = (sim, item) => speak(sim, ITEM_NAMES[item] ?? item, item);
 
+function sicken(ctx, target, amount) {
+  const { sim, who } = ctx;
+  if (amount > 0) return heal({ ...ctx, raw: { citizen: target.ref } });
+  const affected = target.list.filter((c) => {
+    c.immuneUntil = Math.min(c.immuneUntil ?? 0, sim.time);
+    return fallIll(sim, c);
+  });
+  if (!affected.length) return fail("already_ill", { citizen: target.ref });
+  for (const c of affected) remember(sim, c, speak(sim, `La fiebre me subió de golpe, sin motivo. Creo que fue ${who}.`, `The fever rose in me all at once, for no reason. I think it was ${who}.`), 0.8);
+  return done({ citizen: target.ref, need: "health", amount: -1 }, affected.map((c) => c.id), { deed: { kind: "harm", strength: 0.8, at: affected[0], everywhere: affected.length > 3 } });
+}
+
 function need(ctx) {
   const { sim, raw, who } = ctx;
   const target = people(ctx, raw.citizen);
   if (!target.list) return target;
   const text = fold(raw.need ?? "food").trim();
+  if (/^(health|salud|fever|fiebre|illness|enfermedad|peste|plague|sickness)$/.test(text)) return sicken(ctx, target, numberIn(raw.amount, -1, 1, -1));
   const which = [...NEEDS, "mood", "all"].includes(text) ? text : /^(todo|todas|everything)$/.test(text) ? "all" : toId(NEED_WORDS, text);
   if (!which) return fail("unknown_need", { asked: raw.need ?? null, options: [...NEEDS, "mood", "all"] });
   const amount = round(numberIn(raw.amount, -1, 1, 1));
@@ -705,7 +794,8 @@ function heal(ctx) {
   const target = people(ctx, raw.citizen);
   if (!target.list) return target;
   const affected = target.list.filter((c) => {
-    const wounded = c.health < 1;
+    const wounded = c.health < 1 || Boolean(c.illness);
+    if (c.illness) recover(sim, c);
     c.health = 1;
     const relieved = stir(sim, c, { food: Math.max(0, 0.6 - c.needs.food), energy: Math.max(0, 0.6 - c.needs.energy), mood: 0.12 });
     return wounded || relieved;
@@ -844,6 +934,7 @@ function setBond(sim, a, b, ab, ba, romance) {
   if (before === "love" && next !== "love") {
     a.partnerId = null;
     b.partnerId = null;
+    sim.emit("parted", { a: a.id, b: b.id, aName: a.name, bName: b.name });
   }
   if (next === "love" && before !== "love") {
     for (const [c, other] of [[a, b], [b, a]]) {
@@ -861,6 +952,20 @@ function setBond(sim, a, b, ab, ba, romance) {
   sim.touch?.(a);
   sim.touch?.(b);
   return next && next !== before ? next : null;
+}
+
+function quarrel(sim, a, b) {
+  for (const c of [a, b]) {
+    sim.rouse?.(c);
+    leaveConversation(sim, c);
+  }
+  if (distance(a, b) > 3) {
+    const beside = sim.world.nearestWalkable(b.x + 1.2, b.y, 6);
+    if (beside) place(sim, a, beside.x, beside.y);
+  }
+  const why = a.relations[b.id]?.grudge ?? "insult";
+  const second = startTask(sim, b, { action: "brawl", to: a.id, why, answering: true }, "god").ok;
+  return startTask(sim, a, { action: "brawl", to: b.id, why }, "god").ok && second;
 }
 
 function bond(ctx) {
@@ -895,8 +1000,10 @@ function bond(ctx) {
     const bond = setBond(sim, a, b, ab, ba, raw.love === true);
     if (bond && pairs.size <= 6) sim.emit("bond", { a: a.id, b: b.id, aName: a.name, bName: b.name, kind: bond });
   }
-  if (!changed) return fail("nothing_changed");
-  return done({ a: first.ref, b: second.ref, amount }, [...touched], { pairs: changed });
+  const [duel] = pairs.values();
+  const fighting = raw.fight === true && pairs.size === 1 && duel.every((c) => !c.cradle) && quarrel(sim, ...duel);
+  if (!changed && !fighting) return fail("nothing_changed");
+  return done({ a: first.ref, b: second.ref, amount }, [...touched], { pairs: changed, ...(fighting && { fighting }) });
 }
 
 function persona(ctx) {

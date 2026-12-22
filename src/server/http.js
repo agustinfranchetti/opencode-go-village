@@ -67,6 +67,7 @@ function buildRoutes(host) {
     "POST /api/power": (body) => host.power(body),
     "POST /api/will": (body) => host.will(body),
     "POST /api/say": (body) => host.say(body),
+    "POST /api/attend": (body) => host.attend(body),
     "POST /api/god/chat": (body) => host.rivalChat(body),
     "POST /api/god/settings": (body) => host.rivalSettings(body),
     "POST /api/sim": (body) => host.setSim(body),
@@ -136,8 +137,9 @@ export function createHttpServer({ host, publicDir, sharedDir, threeDir, allowed
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
-  server.on("clientError", (_, socket) => {
-    if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n");
+  server.on("clientError", (error, socket) => {
+    if (error.code === "ERR_HTTP_REQUEST_TIMEOUT") socket.destroy();
+    else if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n");
     else socket.destroy();
   });
   return { server, guard };

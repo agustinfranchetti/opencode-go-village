@@ -1,20 +1,23 @@
 import { DAY_SECONDS } from "../shared/content.js";
 import { createRng, hashSeed } from "../shared/rng.js";
 import { fold } from "./lexicon.js";
-import { cleanSpeech, extractJson } from "../mind/parse.js";
+import { cleanSpeech, extractJson, tidyText } from "../mind/parse.js";
 import { clamp } from "./body.js";
-import { describeDeed, describeFailure, sentence } from "./describe.js";
+import { buildingLabel, describeDeed, describeFailure, sentence } from "./describe.js";
 import { powerMenu, vetActions, withTimeout, worldBrief } from "./interpret.js";
 import { breaks, describeAvoid, describeWish, fulfils, gist, honestSpeech, REACTIONS, readAvoid, readParley, VOICE } from "./parley.js";
 import { AGENDAS, chooseAgenda, costOf, fondness, isHarmful, isSacred, rankMoves, readVillage } from "./policy.js";
 import { applyPower } from "./powers.js";
 import { ECHOES } from "./echoes.js";
+import { fill, LOST, near, PLOTS, seekPlots, TRUCE } from "./plots.js";
+import { QUIPS, quipTopic } from "./quips.js";
 
 const TEMPERS = ["kind", "trickster", "cruel"];
 const NAMES = ["Oreth", "Maelún", "Issara", "Tavrok", "Zhalem", "Ilvane", "Korvath", "Senquer"];
 const PLEA = /\b(ayud\w*|por favor|necesit\w*|te pido|te ruego|salv\w*|proteg\w*|cur\w+|hambre|miedo|basta|help|please|need|beg|save|protect|heal|hungry|afraid)\b/;
 const DULL = 0.3;
 const MAX_MANA = 100;
+const PLOT_RESERVE = 22;
 const REGEN = 0.12;
 const FAITH_REGEN = 0.15;
 const LOG_LIMIT = 40;
@@ -22,12 +25,22 @@ const MEMORY_LIMIT = 24;
 const CHAT_LIMIT = 16;
 const THINK_TIMEOUT = 30_000;
 const TALK_TIMEOUT = 18_000;
+const LOST_BOOK = Object.fromEntries(TEMPERS.map((temper) => [temper, { es: LOST.es[temper], en: LOST.en[temper] }]));
 const VOW_DAYS = { kind: 6, trickster: 2, cruel: 2 };
 const NATURE = {
   kind: "You are kind: patient, protective, a little sad. You heal, feed, reconcile and mend what the other god breaks. You refuse to hurt people.",
   trickster: "You are a trickster: playful, vain, quick, fond of absurd jokes, never boring. You prefer mischief to slaughter and hate a dull day.",
   cruel: "You are cruel: cold, proud, elegant. You rule through fear, demand tribute and despise free favours. You never exterminate the village: the dead do not fear.",
 };
+
+const stems = (text) => new Set((fold(text).match(/[a-z]{5,}/g) ?? []).map((word) => word.slice(0, 5)));
+
+function keepsClue(line, words, names) {
+  const due = names.filter((name) => line.includes(name));
+  if (due.length) return due.every((name) => words.includes(name));
+  const said = stems(words);
+  return [...stems(line)].filter((stem) => said.has(stem)).length > 1;
+}
 
 export function createRivalGod({ sim, gateway = null, modelId = null, language = sim.language, temper = null, name = null } = {}) {
   const rng = createRng(hashSeed(`${sim.seed}:rival`));
@@ -49,6 +62,11 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     playerDeeds: [],
     lastMoves: {},
     agenda: null,
+    plot: null,
+    plotAfter: sim.time + DAY_SECONDS * 0.45,
+    tide: 0,
+    foils: 0,
+    quipped: [],
     altarId: null,
     nextMoveAt: sim.time + rng.range(40, 70),
     nextReactionAt: 0,
@@ -73,6 +91,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     get faith() { return faithOf(); },
     get log() { return state.log; },
     get agenda() { return state.agenda; },
+    get plot() { return publicPlot(); },
     get opinion() { return { ...state.opinion, text: opinionText() }; },
     get promises() { return active(state.promises).map(publicPromise); },
     maxMana: MAX_MANA,
@@ -90,7 +109,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
   };
 
   const off = sim.on((event) => {
-    if (event.type === "prayer") hearPrayer({ from: event.from, fromName: event.fromName, text: event.text });
+    if (event.type === "prayer") hearPrayer(event);
     else if (event.type === "power" && event.by === "player") watchPlayer(event);
     else if (event.type === "built" && ["shrine", "statue"].includes(event.kind) && event.by !== "rival") claimAltar(event);
     else if (event.type === "destroyed" && event.building === state.altarId) state.altarId = null;
@@ -135,7 +154,10 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     state.memory.splice(0, state.memory.length - MEMORY_LIMIT);
   }
 
-  function record(text, results, reason) {
+  const flow = (text) => (text && !en() ? text.replace(/ y (?=[IÍ]|H[ií](?!e))/g, " e ") : text);
+
+  function record(raw, results, cause) {
+    const [text, reason] = [flow(raw), flow(cause)];
     const entry = { t: sim.time, day: sim.day, text, reason: reason ?? null, actions: results.filter((r) => r.ok).map((r) => ({ power: r.power, params: r.params, deed: describeDeed(sim, r, state.language) })) };
     state.log.push(entry);
     state.log.splice(0, state.log.length - LOG_LIMIT);
@@ -143,7 +165,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
   }
 
   function proclaim(text, to = null) {
-    if (text) sim.emit("rival", { text, to, name: state.name });
+    if (text) sim.emit("rival", { text: flow(text), to, name: state.name });
   }
 
   const forbids = (action) => active(state.promises).some((p) => p.type === "avoid" && breaks(sim, p.filter, action));
@@ -185,6 +207,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
       regard(-0.1, -0.3);
     }
     settleDeals(event);
+    const stirred = answerToPlot(event);
     for (const vow of active(state.vows)) {
       const action = { power: event.power, ...event.params };
       if (vow.avoid ? !breaks(sim, vow.avoid, action) : !fulfils(vow.wanted, event.params ?? {}, event.power)) continue;
@@ -194,12 +217,165 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
         proclaim(spoken(voice().betrayed, { what: describeAvoid(sim, vow.avoid, state.language) }), "player");
       } else regard(0.1, 0.2);
     }
-    if (!state.enabled || sim.time < state.nextReactionAt) return;
+    if (stirred || !state.enabled || sim.time < state.nextReactionAt) return;
     const lines = REACTIONS[state.language][state.temper];
-    const line = razed ? lines.altar : fallen.length ? lines.death(fallen[0].split(" ")[0]) : event.impact === "harm" && people.length ? lines.harm : event.impact === "help" && rng.chance(0.35) ? lines.help : null;
-    if (!line) return;
+    const line = razed ? lines.altar : fallen.length ? lines.death(fallen[0].split(" ")[0]) : event.impact === "harm" && people.length ? lines.harm : event.impact === "help" && rng.chance(0.25) ? lines.help : null;
+    const wit = razed || fallen.length ? null : quip(event);
+    if (!line && !wit) return;
     state.nextReactionAt = sim.time + 120;
-    proclaim(line, "player");
+    proclaim(wit ?? line, "player");
+  }
+
+  function quip(event) {
+    const fresh = (QUIPS[state.language][state.temper][quipTopic(event)] ?? []).filter((line) => !state.quipped.includes(line));
+    if (!fresh.length || !rng.chance(0.7)) return null;
+    const line = rng.pick(fresh);
+    state.quipped.push(line);
+    state.quipped.splice(0, state.quipped.length - 14);
+    return line;
+  }
+
+  const schemer = () => ({ name: state.name, temper: state.temper, tide: state.tide, say, nameOf: (b) => buildingLabel(b.kind, state.language, b.name) });
+  const plotLine = (book, cast) => fill(rng.pick(book[state.language]), cast, schemer());
+
+  function publicPlot() {
+    if (!state.plot) return null;
+    const { id, cast, stage } = state.plot;
+    const plan = PLOTS[id];
+    return { id, title: fill(plan.title[state.language], cast, schemer()), hint: fill(plan.hint[state.language], cast, schemer()), stage, steps: plan.steps.length, next: Math.round(state.plot.nextAt) };
+  }
+
+  function scheme(v) {
+    if (state.plot || sim.time < state.plotAfter) return false;
+    const ready = seekPlots(v, schemer()).filter(({ id }) => sim.time - (state.lastMoves[`plot:${id}`] ?? -Infinity) > DAY_SECONDS * 3);
+    const chosen = ready.find((p) => p.urgent) ?? ready.map((p) => ({ ...p, luck: p.weight * rng.range(0.4, 1) })).sort((a, b) => b.luck - a.luck)[0];
+    if (!chosen || (PLOTS[chosen.id].samples?.(sim, chosen.cast) ?? []).some(forbids)) return false;
+    state.plot = { id: chosen.id, cast: chosen.cast, stage: 0, since: sim.time, nextAt: sim.time, joined: false, hastened: false };
+    state.lastMoves[`plot:${chosen.id}`] = sim.time;
+    advancePlot(v);
+    return true;
+  }
+
+  function followPlot(dt, alone) {
+    const { plot } = state;
+    if (!plot) return;
+    if (alone) {
+      plot.nextAt += dt;
+      return;
+    }
+    if (sim.time < (plot.lookAt ?? 0)) return;
+    plot.lookAt = sim.time + 2;
+    const v = view();
+    const end = near(v, plot.cast) ? PLOTS[plot.id].ended?.(v, plot.cast, plot.stage) : "lost";
+    if (end) return void endPlot(end);
+    if (sim.time >= plot.nextAt) advancePlot(v);
+  }
+
+  function advancePlot(v) {
+    const { plot } = state;
+    const plan = PLOTS[plot.id];
+    const step = plan.steps[plot.stage];
+    if (step.waits?.(v)) {
+      plot.nextAt = sim.time + DAY_SECONDS / 24;
+      return;
+    }
+    const actions = step.actions(v, plot.cast, schemer());
+    if (actions.some(forbids) || (plan.samples && v.foodPerHead < 0.8)) return void endPlot("lost");
+    const cost = actions.reduce((sum, a) => sum + costOf(sim, a), 0);
+    if (cost > state.mana && cost <= MAX_MANA) {
+      plot.nextAt = sim.time + 15;
+      return;
+    }
+    const results = act(actions);
+    if (!results.some((r) => r.ok)) return void endPlot("lost");
+    if (step.keeps) plot.cast.kept = results.flatMap((r) => (r.ok ? r.affected : []));
+    const text = plotLine(step, plot.cast);
+    const entry = record(text, results, publicPlot().title.replace(/\.$/, "").replace(/^./, (letter) => letter.toLowerCase()));
+    plot.stage++;
+    const next = plan.steps[plot.stage];
+    if (next) plot.nextAt = sim.time + next.after * (1 - state.tide * 0.08);
+    voiceOver(text, entry, plot.cast);
+    if (next) return;
+    state.plot = null;
+    state.tide = Math.min(3, state.tide + 1);
+    state.plotAfter = sim.time + DAY_SECONDS * 1.2;
+  }
+
+  function endPlot(how) {
+    const { plot } = state;
+    if (!plot) return;
+    const plan = PLOTS[plot.id];
+    state.plot = null;
+    state.plotAfter = sim.time + DAY_SECONDS * (how === "lost" ? 0.4 : 1.1);
+    const line = plotLine(plan[how] ?? LOST_BOOK[state.temper], plot.cast);
+    if (how === "bought") for (const id of plot.cast.kept ?? []) applyPower(sim, { power: "destroy", target: id }, { by: "rival", byName: state.name });
+    if (how === "foiled") {
+      const title = fill(plan.title[state.language], plot.cast, schemer());
+      recall(say(`El otro dios se metió en mi plan. (${title})`, `The other god got in the way of my plan. (${title})`));
+      regard(0.12, plan.peace ? 0.15 : 0.02);
+      if (!plan.peace) {
+        state.foils++;
+        state.tide = Math.min(3, state.tide + 1);
+      }
+      for (const id of plot.cast.who) sway(id, plan.peace ? 0.02 : -0.2, -0.2);
+      if (plan.prize) {
+        const results = act(plan.prize());
+        if (results.some((r) => r.ok)) record(line, results, say("perdí una apuesta", "I lost a bet"));
+      }
+    }
+    if (how === "bought") regard(0.08, 0.15);
+    proclaim(line);
+    if (how !== "foiled" || plan.peace || state.foils % 3 !== 0 || !TRUCE[state.language][state.temper]) return;
+    state.tide = 0;
+    promise({ type: "avoid", filter: { harm: true }, until: sim.time + 3 * DAY_SECONDS });
+    proclaim(TRUCE[state.language][state.temper], "player");
+  }
+
+  function answerToPlot(event) {
+    const { plot } = state;
+    if (!plot || !state.enabled) return false;
+    const plan = PLOTS[plot.id];
+    const foiled = plan.foils?.(event, plot.cast, plot.stage);
+    if (foiled) {
+      if (foiled === "bought" && !altar()) state.altarId = event.affected?.[0] ?? null;
+      endPlot(foiled === "bought" ? "bought" : "foiled");
+      return true;
+    }
+    if (!plot.joined && plan.joins?.(event)) {
+      plot.joined = true;
+      regard(0.12, 0.12);
+      proclaim(plotLine(plan.joined, plot.cast), "player");
+      return true;
+    }
+    if (!plot.hastened && plan.hastens?.(event)) {
+      plot.hastened = true;
+      plot.nextAt = Math.min(plot.nextAt, sim.time + 6);
+      proclaim(plotLine(plan.hastened, plot.cast), "player");
+      return true;
+    }
+    return false;
+  }
+
+  function yieldPlot() {
+    const { plot } = state;
+    if (plot && (PLOTS[plot.id].samples?.(sim, plot.cast) ?? []).some(forbids)) endPlot("bought");
+  }
+
+  function voiceOver(text, entry, cast) {
+    if (!gateway || !modelId) return void proclaim(text);
+    const token = epoch;
+    const system = [...character(), "Say the given line in your own voice: same facts, same names, same warning or clue, nothing new promised. Answer with one JSON object only: {\"say\":\"...\"}"].join("\n");
+    const user = [...condition(), `Line: ${JSON.stringify(text)}`].join("\n");
+    Promise.resolve()
+      .then(() => withTimeout(gateway.chat({ modelId, system, user, maxTokens: 300, purpose: "god" }), TALK_TIMEOUT))
+      .then((reply) => cleanSpeech(extractJson(reply?.text ?? "", ["say"])?.value?.say ?? "", 280))
+      .catch(() => "")
+      .then((words) => {
+        if (token !== epoch) return;
+        const spokenWords = words && keepsClue(text, words, cast.names) ? words : text;
+        entry.text = spokenWords;
+        proclaim(spokenWords);
+      });
   }
 
   function settleDeals(event) {
@@ -214,6 +390,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
         promise.filter = promise.avoid;
         promise.until = sim.time + VOW_DAYS[state.temper] * 1.5 * DAY_SECONDS;
         if (state.enabled) proclaim(`${spoken(voice().kept)} ${say("Prometo", "I promise to")} ${describeAvoid(sim, promise.filter, state.language)}.`, "player");
+        yieldPlot();
       } else {
         for (const bond of active(state.promises)) if (bond.type === "avoid" && promise.actions.some((a) => breaks(sim, bond.filter, a))) bond.done = true;
         promise.type = "do";
@@ -249,11 +426,11 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
   }
 
   function hearPrayer(prayer) {
-    const text = cleanSpeech(prayer?.text ?? "", 200);
+    const text = tidyText(prayer?.text ?? "", 200);
     const from = prayer?.from;
     if (!text || !from) return false;
     if (state.prayers.some((p) => p.from === from && p.text === text && sim.time - p.t < 60)) return false;
-    state.prayers.push({ id: nextId("p"), from, name: prayer.fromName ?? sim.citizen(from)?.name ?? null, text, t: sim.time, plea: PLEA.test(fold(text)) });
+    state.prayers.push({ id: nextId("p"), from, name: prayer.fromName ?? sim.citizen(from)?.name ?? null, text, wish: prayer.wish ?? null, about: prayer.about ?? null, t: sim.time, plea: PLEA.test(fold(text)) || Boolean(prayer.wish && !["thanks", "dream"].includes(prayer.wish)) });
     state.prayers.splice(0, state.prayers.length - 12);
     sway(from, 0.05, 0);
     if (state.enabled && state.prayers.at(-1).plea) state.nextMoveAt = Math.min(state.nextMoveAt, sim.time + rng.range(8, 25));
@@ -270,7 +447,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     state.agenda = { id: next.id, es: next.es, en: next.en, since: sim.time };
   }
 
-  function update(dt) {
+  function update(dt, { alone = false } = {}) {
     if (!(dt > 0)) return;
     const faith = faithOf();
     state.mana = clamp(state.mana + dt * (REGEN + FAITH_REGEN * faith), 0, MAX_MANA);
@@ -279,6 +456,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
       bond.fear = Math.max(0, bond.fear - dt * 0.0004);
     }
     if (!state.enabled) return;
+    followPlot(dt, alone);
     if (keepPromises()) {
       state.nextMoveAt = Math.max(state.nextMoveAt, sim.time + 25);
       return;
@@ -287,15 +465,17 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     state.promises = active(state.promises);
     state.vows = active(state.vows);
     state.prayers = state.prayers.filter((p) => sim.time - p.t < DAY_SECONDS * 0.5);
-    decide();
+    decide(alone);
   }
 
-  function decide() {
-    state.nextMoveAt = sim.time + rng.range(95, 165);
+  function decide(alone) {
+    state.nextMoveAt = sim.time + rng.range(95, 165) * (state.plot ? 1.5 : 1);
     const v = view();
     reviewAgenda(v);
+    if (!alone && scheme(v)) return;
     const ranked = rankMoves(v, { ...state, say, forbids, agenda: state.agenda });
-    const options = ranked.filter((m) => m.cost <= state.mana);
+    const spare = state.mana - (state.plot ? PLOT_RESERVE : 0);
+    const options = ranked.filter((m) => m.cost <= spare);
     if (!options.length || (ranked[0].cost <= MAX_MANA && ranked[0].score > options[0].score * 1.35)) {
       state.nextMoveAt = sim.time + 25;
       return;
@@ -305,7 +485,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     const total = top.reduce((sum, m) => sum + m.score, 0);
     let draw = rng.next() * total;
     const choice = top.find((m) => (draw -= m.score) <= 0) ?? top[0];
-    if (!gateway || !modelId) return void perform(choice);
+    if (alone || !gateway || !modelId) return void perform(choice);
     thinking = true;
     const token = epoch;
     ponder(v, options.slice(0, 7))
@@ -328,14 +508,15 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     if (move.prayer) state.prayers = state.prayers.filter((p) => p.id !== move.prayer);
     const reason = typeof move.reason === "string" ? move.reason : move.reason[state.language];
     const planned = move.say ? honestSpeech(move.say, { deeds: ok.map((r) => r.power), pledged: false }) : murmur(move);
-    const text = ok.length === results.length && planned ? planned : compose("", ok);
+    const held = results.every((r) => r.ok || r.error === "already_full");
+    const text = held && planned ? planned : compose("", ok);
     record(text, results, reason);
     proclaim(text, move.to ?? null);
   }
 
   function murmur(move) {
     const names = [...new Set(move.actions.flatMap((a) => [a.citizen, a.a, a.b]).map((id) => sim.citizen(id)?.name.split(" ")[0]).filter(Boolean))];
-    const lines = [move.line?.[state.language], ...(ECHOES[state.language][move.id] ?? [])].filter((line) => line && (!line.includes("{1}") || names[1]) && (!line.includes("{0}") || names[0]));
+    const lines = (move.lines?.[state.language] ?? [move.line?.[state.language], ...(ECHOES[state.language][move.id] ?? [])]).filter((line) => line && (!line.includes("{1}") || names[1]) && (!line.includes("{0}") || names[0]));
     const told = lines.map((line) => line.replace(/\{(\d)\}/g, (_, n) => names[n]));
     const used = state.log.map((e) => e.text);
     const fresh = told.filter((line) => !used.includes(line));
@@ -356,6 +537,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     return [
       worldBrief(sim),
       `Your power: ${Math.floor(state.mana)}/${MAX_MANA}. Your ambition: ${state.agenda?.[state.language] ?? "none yet"}. Faith in you: ${Math.round(faithOf() * 100)}%.`,
+      ...(state.plot ? [`Your plan under way, step ${state.plot.stage} of ${PLOTS[state.plot.id].steps.length}: ${publicPlot().title} The way out you left them: ${publicPlot().hint}`] : []),
       `Your view of the other god: ${opinionText()}`,
       `What you remember: ${state.memory.slice(-8).map((m) => m.text).join(" ") || "nothing yet"}`,
       `What you really did lately: ${mine.join("; ") || "nothing yet"}.`,
@@ -385,7 +567,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
   }
 
   async function converse(input) {
-    const text = cleanSpeech(String(input ?? ""), 600);
+    const text = tidyText(String(input ?? ""), 600);
     const token = epoch;
     const heard = readParley(sim, text, state.language);
     let answer = null;
@@ -398,6 +580,8 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
   }
 
   function price() {
+    const wanted = state.plot && PLOTS[state.plot.id].price;
+    if (wanted) return wanted;
     if (!altar()) return { power: "build", kind: ["shrine", "church", "statue"] };
     const wants = {
       kind: [{ power: "stock", amount: 1 }, { power: "weather", weather: "rain" }, { power: "build", kind: "house" }],
@@ -417,6 +601,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
 
   const vow = (filter, count = VOW_DAYS[state.temper]) => {
     promise({ type: "avoid", filter, until: sim.time + count * DAY_SECONDS });
+    yieldPlot();
     return spoken(voice().vow, { what: describeAvoid(sim, filter, state.language), days: days(count) });
   };
 
@@ -436,7 +621,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
       }
       case "deal": return agreeDeal(heard);
       case "request": return consider(heard.actions);
-      case "question": return quiet(answer(heard.topic));
+      case "question": return quiet(heard.topic === "trade" ? haggle() : answer(heard.topic));
       case "accusation": {
         const guilty = [...state.log].reverse().find((e) => e.actions.some((a) => isHarmful({ power: a.power, ...a.params }) && (!heard.people.length || heard.people.some((id) => JSON.stringify(a.params).includes(`"${id}"`)))));
         return quiet(spoken(lines.accused, { proof: guilty?.actions.map((a) => a.deed).filter(Boolean).join(", "), reason: guilty?.reason ?? "" }));
@@ -452,6 +637,13 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
       case "wonder": return quiet(spoken(lines.wonder, mood()));
       default: return quiet(spoken(lines.talk, mood()));
     }
+  }
+
+  function haggle() {
+    if (!state.enabled) return voice().silent;
+    const wanted = price();
+    promise({ type: "deal", wanted, avoid: { harm: true }, until: sim.time + 3 * DAY_SECONDS });
+    return spoken(voice().counter, { wish: describeWish(sim, wanted, state.language) });
   }
 
   function consider(actions) {
@@ -508,7 +700,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     const told = () => (recent.length ? recent.map(account).join(" ") : say("Todavía nada. Estuve mirando.", "Nothing yet. I have been watching."));
     return {
       self: () => say(`Soy ${state.name}. Este valle también es mío, aunque hayas llegado haciendo más ruido.`, `I am ${state.name}. This valley is mine too, even if you arrived making more noise.`),
-      agenda: () => say(`Quiero ${state.agenda.es}. ${situation()}`, `This is what I want: ${state.agenda.en}. ${situation()}`),
+      agenda: () => (state.plot ? `${publicPlot().title} ${publicPlot().hint}` : null) ?? say(`Quiero ${state.agenda.es}. ${situation()}`, `This is what I want: ${state.agenda.en}. ${situation()}`),
       opinion: () => opinionText(),
       power: () => say(`Tengo ${Math.floor(state.mana)} de ${MAX_MANA}. ${faithOf() > 0.3 ? "La fe me lo devuelve rápido." : "Con tan poca fe, vuelve despacio."}`, `I have ${Math.floor(state.mana)} of ${MAX_MANA}. ${faithOf() > 0.3 ? "Faith returns it quickly." : "With so little faith it returns slowly."}`),
       promises: () => (list.length ? say(`Esto me ata: ${list.join("; ")}.`, `This binds me: ${list.join("; ")}.`) : say("No te debo nada, ni vos a mí. Por ahora.", "I owe you nothing, nor you me. For now.")),
@@ -563,6 +755,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     const wanted = free ? vetActions(sim, said.do, { max: 4 }).accepted.filter((a) => !(state.temper === "kind" && isHarmful(a))) : [];
     const pledge = free ? readPledge(said.promise) : null;
     if (pledge) promise(pledge);
+    if (pledge) yieldPlot();
     const results = wanted.length ? act(wanted) : [];
     regard(clamp(Number(said.respect) || 0, -0.2, 0.2), clamp(Number(said.trust) || 0, -0.2, 0.2));
     const ok = results.filter((r) => r.ok);
@@ -596,6 +789,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     const next = Boolean(value);
     if (next === state.enabled) return;
     state.enabled = next;
+    state.plot = null;
     epoch++;
     if (next) state.nextMoveAt = sim.time + 15;
   }
@@ -603,6 +797,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
   function setTemper(value) {
     if (!TEMPERS.includes(value) || value === state.temper) return TEMPERS.includes(value);
     state.temper = value;
+    state.plot = null;
     epoch++;
     state.agenda = null;
     state.lastMoves = {};
@@ -615,6 +810,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     return {
       name: state.name, modelId, temper: state.temper, mana: Math.floor(state.mana), maxMana: MAX_MANA, enabled: state.enabled, faith: Math.round(faithOf() * 100) / 100,
       agenda: state.agenda ? { id: state.agenda.id, text: state.agenda[state.language] } : null,
+      plot: publicPlot(),
       opinion: { respect: Math.round(state.opinion.respect * 20) / 20, trust: Math.round(state.opinion.trust * 20) / 20, text: opinionText() },
       promises: active(state.promises).map(publicPromise),
       prayers: state.prayers.length,
@@ -634,6 +830,7 @@ export function createRivalGod({ sim, gateway = null, modelId = null, language =
     for (const key of Object.keys(state)) if (copy[key] !== undefined && copy[key] !== null && typeof copy[key] === typeof state[key]) state[key] = copy[key];
     state.agenda = copy.agenda ?? null;
     state.altarId = copy.altarId ?? null;
+    state.plot = PLOTS[copy.plot?.id]?.temper === state.temper && Array.isArray(copy.plot.cast?.who) && PLOTS[copy.plot.id].steps[copy.plot.stage] ? copy.plot : null;
     state.temper = TEMPERS.includes(state.temper) ? state.temper : born.temper;
     state.mana = clamp(state.mana, 0, MAX_MANA);
     state.promises = state.promises.map((p) => ({ ...p, until: p.until ?? Infinity }));

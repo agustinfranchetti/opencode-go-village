@@ -13,7 +13,7 @@ export function numberIn(value, min, max, fallback) {
 }
 
 export function cleanLine(value, max = 200) {
-  return String(value ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069<>]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
 export function godName(sim, by, byName) {

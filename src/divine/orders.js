@@ -20,6 +20,16 @@ function placeFor(sim, text) {
   return findWords(COMPASS_WORDS, text)[0] ? "forest" : null;
 }
 
+const SUGGESTS = /que tal si|por ?que no (vas|te|me|lo|la)|how about|why don.?t you/;
+const INQUIRES = /^(y |che |ey |hey |and )?(a |de |con |por |en |para )?(que|quien|quienes|como|cuando|donde|adonde|cual|cuales|cuanto|cuanta|cuantos|cuantas|hay|hubo|esta|estan|estas|sos|son|eres|es|fue|viste|vieron|has|tenes|tienes|what|who|whose|how|when|where|which|why|is|are|do|does|did|have|has|was|were)(?![a-z])/;
+
+export function onlyAsks(original) {
+  if (!/[?¿]/.test(original)) return false;
+  const text = fold(original);
+  const question = (text.match(/¿([^?]*)/)?.[1] ?? text.split("?")[0].split(/[.!]\s*/).at(-1)).replace(/^[^a-z]+/, "").trim();
+  return INQUIRES.test(question) && !SUGGESTS.test(question);
+}
+
 export function readOrder(sim, original, { subject } = {}) {
   const text = fold(original).trim();
   if (!text) return null;

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 export function createVillageFounder({ config, gateway, budget, modules, log = console }) {
-  const { createSim, createMind, createRivalGod, buildRoster } = modules;
+  const { createSim, createMind, createRivalGod, createVigil, buildRoster } = modules;
 
   return async function found({ saved = null, seed, language } = {}) {
     const { citizens: roster, godModel } = buildRoster(config, { missing: gateway?.missing() });
@@ -14,19 +14,19 @@ export function createVillageFounder({ config, gateway, budget, modules, log = c
       if (state?.mind) mind.hydrate?.(state.mind);
       sim.rival = rival;
       mind.attach(sim);
-      return { sim, mind, rival };
+      return { sim, mind, rival, vigil: createVigil ? createVigil({ sim, saved: state?.vigil }) : null, lastWill: null };
     };
 
     let parts;
     let id = randomUUID();
     let restored = false;
-    if (saved) {
+    for (let entry = saved; entry && !restored; entry = entry.older?.() ?? null) {
       try {
-        parts = build(saved.data);
-        id = saved.village;
+        parts = build(entry.data);
+        id = entry.village;
         restored = true;
       } catch (error) {
-        log.warn(`[store] the saved village could not be woken (${error.message}). Founding a new one; the save stays in the database.`);
+        log.warn(`[store] a saved village could not be woken (${error.message}). It stays in the database.`);
       }
     }
     parts ??= build(null);

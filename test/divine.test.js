@@ -6,6 +6,7 @@ import { createRng } from "../src/shared/rng.js";
 import { createSim } from "../src/sim/Sim.js";
 import { interpretLocally, interpretWill } from "../src/divine/interpret.js";
 import { applyPower } from "../src/divine/powers.js";
+import { createVigil } from "../src/divine/vigil.js";
 import { createRivalGod } from "../src/divine/RivalGod.js";
 import { honestSpeech } from "../src/divine/parley.js";
 
@@ -235,6 +236,159 @@ test("the model is asked only when needed and its answer obeys the same rules", 
   assert.ok(Date.now() - started < 2000);
 });
 
+const TYPED = [
+  ["la casa de Ana ponele fuego", "destroy", { fire: true }], ["construi una igelsia", "build", { kind: "church" }], ["poné 10 obejas cerca del lago", "spawn_animal", { species: "sheep", count: 10 }],
+  ["q se mueran los osos", "destroy", { target: "bear" }], ["matá a ana x mentirosa", "kill", { citizen: "v1" }], ["hacé que Rosa deje a José", "bond", { a: "v5", b: "v4" }],
+  ["quiero ver una pelea entre bruno y josé", "bond", { fight: true }], ["que Lucía quede embarazada", "spawn_villager", { parents: ["v8"], count: 1 }], ["que Ana tenga 3 hijos", "spawn_villager", { count: 3 }],
+  ["poneme un río que cruce el pueblo", "terraform", { mode: "water" }], ["sacá la montaña", "terraform", { mode: "lower" }], ["borrá el lago", "terraform", { mode: "land" }], ["hacé un puente", "terraform", { mode: "land" }],
+  ["que bruno sea el rey", "persona,bond", { citizen: "v2" }], ["que todos le tengan miedo a ana", "persona,bond", { citizen: "v1" }], ["decile a ana que la amo", "whisper", { text: "Te amo" }],
+  ["hacé que ana sueñe con el mar", "whisper", { text: "Soñaste con el mar." }], ["dormí a todos", "command", { citizen: "all" }], ["hacé que recen", "command", { action: { action: "pray" } }],
+  ["que nadie se muera", "heal", { citizen: "all" }], ["que rosa sea una borracha", "persona", { citizen: "v5" }], ["que se terminen los lobos", "destroy", { target: "wolf" }],
+  ["quiero un castillo", "build", { kind: "townhall", name: "Castillo" }], ["haceme una escuela y un hospital", "build,build", { kind: "school" }], ["quiero 5 nenes en la plaza", "spawn_villager", { count: 5, age: 8 }],
+  ["traé a mi abuela Marta", "spawn_villager", { name: "Marta" }], ["dale 10 de madera a bruno y 5 de comida a rosa", "give,give", { citizen: "v2", item: "wood", amount: 10 }],
+  ["que ana odie a bruno pero ame a josé", "bond,bond", { a: "v1", b: "v2" }], ["contale a todos que bruno robó comida", "omen", { text: "bruno robó comida" }], ["que haya una plaga", "need", { need: "health" }],
+  ["creá un aldeano que se llame Messi y sea futbolista", "spawn_villager", { name: "Messi", trait: "futbolista" }], ["que nieve toda la semana", "weather", { hours: 168 }], ["dale plata a ana", "give,need", { citizen: "v1" }],
+  ["kill bruno and then bring him back", "kill,revive", { citizen: "v2" }], ["burn everything down", "destroy", { fire: true }], ["make tomas the mayor", "persona,bond", { citizen: "v7" }], ["free beer for everyone", "stock,command", { item: "meal" }],
+];
+
+test("orders typed in a hurry, with slang and typos, still land", () => {
+  const sim = village();
+  for (const [text, powers, params = {}] of TYPED) {
+    const { actions, note } = interpretLocally(text, { sim });
+    assert.equal(actions.map((a) => a.power).join(","), powers, `${text} -> ${JSON.stringify(actions)} ${note}`);
+    for (const [key, value] of Object.entries(params)) assert.deepEqual(actions[0][key], value, `${text}: ${key} in ${JSON.stringify(actions[0])}`);
+  }
+  const spared = interpretLocally("destruí todo menos el almacén", { sim }).actions[0];
+  assert.deepEqual(spared.except, [...sim.world.buildings.values()].filter((b) => b.kind === "storehouse").map((b) => b.id));
+});
+
+test("what cannot be done is answered with the closest thing that can", () => {
+  const sim = village();
+  for (const [text, hint] of [["quiero un dragón", /un oso/], ["hacé un auto", /a pie/], ["acelerá el tiempo", /arriba a la derecha/], ["pausá el juego", /pausa/], ["empezá de nuevo", /Ajustes/], ["cuántos aldeanos hay?", /8 personas/], ["quién es el más viejo?", /\(\d+\)/], ["bruno flamea en zigzag", /Bruno/]]) {
+    const { actions, note } = interpretLocally(text, { sim });
+    assert.deepEqual(actions, [], text);
+    assert.match(note, hint, text);
+  }
+  assert.match(interpretLocally("terremoto", { sim }).note, /terremoto/);
+});
+
+test("an order can wait for its moment, repeat, survive a save and be dropped", async () => {
+  const sim = village();
+  const done = [];
+  const awaken = (saved) => {
+    const vigil = createVigil({ sim, read: interpretLocally, saved });
+    vigil.onDue((entry, actions) => {
+      done.push(entry.order);
+      for (const { power, ...params } of actions) cast(sim, power, params);
+    });
+    return vigil;
+  };
+  let vigil = awaken();
+  const ask = (text) => {
+    const read = interpretLocally(text, { sim, pending: vigil.list() });
+    assert.deepEqual(read.actions, [], text);
+    for (const entry of read.later) vigil.add(entry);
+    return read;
+  };
+  assert.match(ask("cuando aparezca un lobo, matalo").note, /Anotado/);
+  ask("cada vez que alguien muera, revivilo");
+  ask("mañana que nieve");
+  for (const text of ["si llueve que todos vayan a la taberna", "cuando sea de noche que todos duerman", "every night send a bear", "in 3 hours drop a meteor", "when winter comes fill the storehouse with food"]) assert.equal(interpretLocally(text, { sim }).later.length, 1, text);
+  assert.equal(interpretLocally("si los planetas se alinean, que llueva", { sim }).later.length, 0);
+  assert.equal(interpretLocally("que haya sol hasta mañana", { sim }).later.length, 0);
+  const packed = JSON.parse(JSON.stringify(vigil.serialize()));
+  vigil.stop();
+  vigil = awaken(packed);
+  assert.equal(vigil.list().length, 3);
+  const watch = async (seconds) => {
+    for (let n = 0; n < seconds; n++) {
+      sim.step(1);
+      vigil.update(1);
+      await Promise.resolve();
+    }
+  };
+  cast(sim, "destroy", { target: "wolf" });
+  await watch(5);
+  cast(sim, "spawn_animal", { species: "wolf", count: 1, ...sim.world.center });
+  await watch(3);
+  assert.equal(sim.wildlife.animals.filter((a) => a.kind === "wolf").length, 0);
+  assert.equal(vigil.list().length, 2);
+  for (const id of ["v2", "v3"]) {
+    cast(sim, "kill", { citizen: id });
+    await watch(65);
+    assert.equal(sim.citizen(id).alive, true, id);
+  }
+  await watch(DAY_SECONDS);
+  assert.ok(done.includes("que nieve"));
+  assert.equal(interpretLocally("cancelá lo pendiente", { sim, pending: vigil.list() }).forget, true);
+  vigil.clear();
+  assert.deepEqual(vigil.list(), []);
+});
+
+test("'undo that' and 'over there' remember the previous order", () => {
+  const sim = village();
+  const read = interpretLocally("construí una escuela cerca del lago", { sim });
+  const previous = { memory: read.memory, results: read.actions.map(({ power, ...params }) => ({ ...cast(sim, power, params), power })) };
+  const { building } = previous.results[0];
+  const undo = interpretLocally("deshacé eso", { sim, previous });
+  assert.deepEqual(undo.actions, [{ power: "destroy", target: building }]);
+  const there = interpretLocally("poné una iglesia ahí", { sim, previous }).actions[0];
+  assert.ok(Math.hypot(there.x - read.actions[0].x, there.y - read.actions[0].y) < 0.1);
+});
+
+test("fire burns, fever spreads, love ends, fists fly and children come", () => {
+  const sim = village();
+  const events = [];
+  sim.on((event) => events.push(event.type === "tale" ? event.kind : event.type));
+  const house = [...sim.world.buildings.values()].find((b) => b.kind === "house");
+  assert.equal(cast(sim, "destroy", { target: house.id, fire: true }).params.fire, true);
+  assert.ok(sim.world.buildings.get(house.id).fire > 0);
+  assert.equal(cast(sim, "need", { citizen: "v3", need: "health", amount: -1 }).ok, true);
+  assert.ok(sim.citizen("v3").illness);
+  cast(sim, "heal", { citizen: "v3" });
+  assert.equal(sim.citizen("v3").illness, null);
+  cast(sim, "bond", { a: "v1", b: "v2", amount: 1.4, love: true });
+  cast(sim, "bond", { a: "v1", b: "v2", amount: -1.1 });
+  assert.equal(sim.citizen("v1").partnerId, null);
+  assert.ok(events.includes("parted"));
+  assert.equal(cast(sim, "bond", { a: "v4", b: "v7", amount: -1, fight: true }).fighting, true);
+  const before = sim.citizens.length;
+  assert.equal(cast(sim, "spawn_villager", { parents: ["v5"], count: 2 }).expecting, true);
+  run(sim, DAY_SECONDS * 0.4);
+  assert.ok(events.includes("quarrel"));
+  assert.ok(sim.citizens.length >= before + 2);
+  assert.ok(sim.citizens.at(-1).parents.includes("v5"));
+});
+
+test("a river runs through town without drowning anybody's house", () => {
+  const sim = village();
+  const [river] = interpretLocally("hacé un río que atraviese el pueblo", { sim }).actions;
+  const homes = sim.world.buildings.size;
+  const result = cast(sim, "terraform", river);
+  assert.equal(result.ok, true);
+  assert.ok(result.tiles > 40);
+  assert.ok(sim.world.buildings.size >= homes - 1, `${homes} -> ${sim.world.buildings.size}`);
+  run(sim, 60);
+  for (const c of sim.living()) assert.ok(c.inside || onLand(sim, c));
+});
+
+test("the model can also leave orders waiting, and only sane ones", async () => {
+  const sim = village();
+  const reply = JSON.stringify({
+    actions: [], note: "Anotado",
+    later: [
+      { when: { kind: "season", season: "winter" }, every: true, condition: "cada invierno", order: "abrigarlos", actions: [{ power: "need", citizen: "all", need: "mood", amount: 1 }, { power: "shell", command: "id" }] },
+      { when: { kind: "constructor" }, actions: [{ power: "weather", weather: "rain" }] },
+      { when: { kind: "at", hours: 5 }, actions: [{ power: "kill", citizen: "v99" }] },
+    ],
+  });
+  const read = await interpretWill("cuando el frío muerda abrigalos con cuentos de abuela", { sim, gateway: answers(reply), godModel: "m" });
+  assert.equal(read.source, "model");
+  assert.equal(read.later.length, 1);
+  assert.deepEqual(read.later[0].when, { kind: "season", season: "winter" });
+  assert.deepEqual(read.later[0].actions.map((a) => a.power), ["need"]);
+});
+
 const TEMPERS = ["kind", "trickster", "cruel"];
 
 test("the rival acts with reasons, pays for it, and its words match its deeds", () => {
@@ -386,4 +540,159 @@ test("nothing divine can run code", () => {
   for (const file of readdirSync(folder)) {
     assert.doesNotMatch(readFileSync(new URL(file, folder), "utf8"), /child_process|\beval\(|new Function|\bexecSync|\bspawnSync|["']node:/, file);
   }
+});
+
+const until = (sim, rival, check, limit = 4000) => {
+  for (let n = 0; n < limit && !check(); n++) run(sim, 1, rival);
+  return check();
+};
+
+const plotting = (temper, wanted, seed) => {
+  for (let n = 0; n < 12; n++) {
+    const sim = village({ seed: `${seed}${n}` });
+    const rival = createRivalGod({ sim, temper });
+    sim.rival = rival;
+    const said = [];
+    sim.on((event) => event.type === "rival" && said.push(event.text));
+    if (until(sim, rival, () => rival.plot, 900) && rival.plot.id === wanted) return { sim, rival, said };
+    rival.dispose();
+  }
+  throw new Error(`no ${wanted} in twelve worlds`);
+};
+
+test("a plan is announced, leaves a clue, and can be foiled or bought off", async () => {
+  const pack = plotting("cruel", "siege", "jauria");
+  assert.match(pack.said.at(-1), /Elegí a /);
+  assert.match(pack.rival.plot.hint, /lobos/);
+  assert.ok(until(pack.sim, pack.rival, () => pack.rival.plot?.stage === 2, 900));
+  const kept = pack.rival.serialize().plot.cast.kept;
+  assert.ok(kept.length > 0);
+  const { respect } = pack.rival.opinion;
+  for (const target of kept) applyPower(pack.sim, { power: "destroy", target }, { by: "player" });
+  run(pack.sim, 4, pack.rival);
+  assert.equal(pack.rival.plot, null);
+  assert.ok(pack.said.some((line) => /Dos lobos menos/.test(line)));
+  assert.ok(pack.rival.opinion.respect > respect);
+
+  const bargain = plotting("cruel", "siege", "trato");
+  const { reply } = await bargain.rival.converse("¿qué querés a cambio de parar?");
+  assert.match(reply, /altar/);
+  assert.ok(until(bargain.sim, bargain.rival, () => bargain.rival.plot?.stage === 2, 900));
+  const wolves = bargain.rival.serialize().plot.cast.kept;
+  applyPower(bargain.sim, { power: "build", kind: "shrine" }, { by: "player" });
+  assert.equal(bargain.rival.plot, null);
+  assert.ok(bargain.said.some((line) => /Un altar por/.test(line)));
+  assert.ok(!bargain.sim.wildlife.animals.some((a) => wolves.includes(a.id)));
+  assert.ok(bargain.rival.promises.some((p) => p.type === "avoid"));
+});
+
+test("a plan nobody stops reaches its end, and one that nobody watches waits", () => {
+  const { sim, rival, said } = plotting("trickster", "letters", "cartas");
+  const [a, b] = rival.serialize().plot.cast.who;
+  const saved = JSON.parse(JSON.stringify(rival.serialize()));
+  const copy = createRivalGod({ sim, temper: "trickster" });
+  copy.hydrate(saved);
+  assert.deepEqual(copy.plot, rival.plot);
+  copy.dispose();
+  const { next } = rival.plot;
+  for (let n = 0; n < 50; n++) rival.update(1, { alone: true });
+  assert.equal(rival.plot.next, next + 50);
+  assert.ok(until(sim, rival, () => !rival.plot, 1200));
+  assert.ok(said.some((line) => /dos cartas/.test(line)));
+  assert.ok(sim.citizen(a).relations[b].affinity > 0.4);
+});
+
+test("three foiled plans earn a truce that binds", () => {
+  const { sim, rival, said } = plotting("trickster", "letters", "tregua");
+  const state = { ...rival.serialize(), foils: 2 };
+  rival.hydrate(state);
+  applyPower(sim, { power: "whisper", citizen: rival.serialize().plot.cast.who[0], text: "esa carta es falsa" }, { by: "player" });
+  assert.equal(rival.plot, null);
+  assert.ok(said.some((line) => /tregua de tres días/.test(line)));
+  assert.ok(rival.promises.some((p) => p.type === "avoid"));
+});
+
+test("a prayer is answered by what it asks, not by the words it uses", () => {
+  const sim = village({ seed: "plegarias" });
+  const rival = createRivalGod({ sim, temper: "kind" });
+  const deeds = [];
+  sim.on((event) => event.type === "power" && event.by === "rival" && deeds.push(event));
+  const [one, two] = sim.living();
+  sim.emit("prayer", { from: one.id, fromName: one.name, text: `${two.name} arde de fiebre. Hacé algo, por favor.`, wish: "heal", about: two.id });
+  two.health = 0.5;
+  assert.ok(until(sim, rival, () => rival.log.some((e) => e.reason.includes("arde de fiebre")), 200));
+  assert.ok(deeds.some((d) => d.power === "heal" && d.params.citizen === two.id));
+  assert.ok(!deeds.some((d) => d.power === "need" && d.params.need === "health"));
+});
+
+test("a complaint or a question never brings more of the trouble", () => {
+  const sim = village({ seed: "queja" });
+  const read = (text) => interpretLocally(text, { sim, language: "es" });
+  const only = (text) => read(text).actions.map((a) => [a.power, a.target ?? a.citizen]);
+  assert.deepEqual(only("hay un lobo rondando"), [["destroy", "wolf"]]);
+  assert.deepEqual(only("alejá a los lobos de las casas"), [["destroy", "wolf"]]);
+  assert.deepEqual(only("Ana arde de fiebre, ayudala"), [["heal", "v1"]]);
+  assert.deepEqual(only("hay lobos?"), []);
+  assert.match(read("hay lobos?").note, /^Hay \d+ lobos/);
+  assert.equal(read("mandá dos lobos a Ana").actions[0].power, "spawn_animal");
+  assert.equal(read("mandale fiebre a Ana").actions[0].amount, -1);
+});
+
+test("a model may voice a plan, but the names in the warning must survive", async () => {
+  for (const [reply, expected] of [[(line) => `Escuchen bien. ${line}`, /^Escuchen bien\. ./], [() => "Mirá qué lindo día hace hoy.", /Elegí a |te reza a vos|Quiero una ofrenda/]]) {
+    const { sim, rival } = plotting("cruel", "siege", "voz");
+    const saved = { ...rival.serialize(), plot: null, plotAfter: 0, nextMoveAt: 0, mana: 100, lastMoves: {} };
+    rival.dispose();
+    const voiced = createRivalGod({ sim, temper: "cruel", modelId: "m", gateway: answers(({ user }) => JSON.stringify({ say: reply(JSON.parse(/^Line: (.*)$/m.exec(user)[1])) })) });
+    voiced.hydrate(saved);
+    const said = [];
+    sim.on((event) => event.type === "rival" && said.push(event.text));
+    voiced.update(1);
+    assert.ok(voiced.plot);
+    for (let n = 0; n < 5; n++) await settle();
+    assert.match(said[0], expected);
+    assert.equal(voiced.log.at(-1).text, said[0]);
+    voiced.dispose();
+  }
+});
+
+test("a couple can be left to the god's eye, and an order that waits can be taken back", () => {
+  const sim = village({ seed: "pareja" });
+  const read = (text, previous) => interpretLocally(text, { sim, language: "es", previous });
+  const [match] = read("hacé que se enamoren").actions;
+  assert.ok(match.love && match.a !== match.b);
+  assert.match(read("hacé que se enamoren").note, /Elegí a \p{L}+ y a \p{L}+/u);
+  assert.equal(read("que Ana se enamore").actions[0].a, "v1");
+  const vigil = createVigil({ sim, read: interpretLocally });
+  const [first] = read("cuando llueva, que Ana baile").later.map(vigil.add);
+  const [second] = read("cuando sea de noche, que nieve").later.map(vigil.add);
+  const undone = read("deshacé eso", { results: [], noted: [second.id], memory: null });
+  assert.deepEqual(undone.forget, [second.id]);
+  vigil.clear(undone.forget);
+  assert.deepEqual(vigil.list().map((entry) => entry.id), [first.id]);
+  vigil.stop();
+});
+
+test("orders people really type mean what they say", () => {
+  const sim = village({ seed: "decretos" });
+  const read = (text) => interpretLocally(text, { sim, language: "es" });
+  const powers = (text) => read(text).actions.map((action) => action.power);
+  assert.deepEqual(powers("quiero que el lago se congele"), ["season", "weather"]);
+  assert.deepEqual(powers("Hacé llover un poco, que los cultivos están secos"), ["weather"]);
+  assert.deepEqual(powers("make it rain, because the crops are dry"), ["weather"]);
+  assert.deepEqual(powers("una lluvia de estrellas"), ["weather", "time"]);
+  const theft = read("que Ana odie a Bruno y le robe comida");
+  assert.ok(theft.actions[0].amount < -1);
+  assert.ok(theft.actions.some((action) => action.power === "give" && action.citizen === theft.actions[0].a));
+  const family = read("que venga una familia nueva al pueblo").actions;
+  assert.equal(family.filter((action) => action.power === "spawn_villager").length, 3);
+  assert.equal(new Set(family.filter((action) => action.name).map((action) => action.name.split(" ")[1])).size, 1);
+  assert.ok(powers("protegé al pueblo de los lobos").every((power) => power !== "spawn_animal"));
+  for (const text of ["castigá al que robó comida", "que el otro dios se calle"]) {
+    assert.deepEqual(read(text).actions, []);
+    assert.doesNotMatch(read(text).note, /No supe/);
+  }
+  const [, thief] = sim.citizens;
+  thief.feelings.push({ key: "guilt", about: null, vars: {}, amount: -0.1, t: sim.time, days: 3 });
+  assert.ok(read("castigá al que robó comida").actions.every((action) => action.citizen === thief.id));
 });

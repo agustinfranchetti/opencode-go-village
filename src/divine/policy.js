@@ -1,5 +1,6 @@
 import { ANIMAL_KINDS, DAY_SECONDS, POWERS } from "../shared/content.js";
-import { interpretLocally } from "./interpret.js";
+import { answerPrayer } from "./pleas.js";
+import { canBurn } from "../sim/fate/fire.js";
 import { buildingCentre, landmark, livingCitizens } from "./resolve.js";
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -80,6 +81,7 @@ export function readVillage(sim, { godName, playerDeeds = [], altarId = null }) 
     sites: buildings.filter((b) => b.status === "site").sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)),
     farms: buildings.filter((b) => b.kind === "farm"),
     playerWorks: buildings.filter((b) => b.builtBy === "player" && b.status === "done").sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)),
+    burnable: buildings.filter((b) => canBurn(b) && !(b.fire > 0) && !["storehouse", "house"].includes(b.kind) && !isSacred(b, godName)).sort((a, b) => (b.builtBy === "player") - (a.builtBy === "player") || (b.createdAt ?? 0) - (a.createdAt ?? 0))[0] ?? null,
     altar: buildings.find((b) => b.id === altarId || isSacred(b, godName)) ?? null,
     dry: (sim.climate?.moisture ?? 0.6) < 0.35 && !["rain", "storm"].includes(sim.climate.weather),
     night: sim.hour >= 21 || sim.hour < 5,
@@ -118,34 +120,6 @@ export const AGENDAS = {
 
 const fragile = (v) => v.living.length <= 3 || v.foodPerHead < 0.8;
 
-function answerPrayer(v, god, prayer) {
-  const { sim } = v;
-  const believer = sim.citizens.find((c) => c.id === prayer.from && c.alive !== false);
-  if (!believer) return null;
-  const name = first(believer);
-  const wish = interpretLocally(prayer.text, { sim, selection: { citizen: believer.id } });
-  const fitting = wish.actions.filter((a) => !isHarmful(a) && !["law", "persona", "command", "whisper", "omen"].includes(a.power)).slice(0, 2);
-  const lack = Object.entries(believer.needs).sort((a, b) => a[1] - b[1])[0];
-  const mercy = fitting.length ? fitting : believer.health < 0.7 ? [{ power: "heal", citizen: believer.id }] : lack[0] === "food" || v.foodPerHead < 1 ? [{ power: "give", citizen: believer.id, item: "meal", amount: 2 }] : [{ power: "need", citizen: believer.id, need: lack[0], amount: 0.6 }];
-  const quote = (prayer.text.length > 70 ? `${prayer.text.slice(0, 67)}…` : prayer.text).replace(/[.\s]+$/, "");
-  if (!fitting.length && !prayer.plea && lack[1] > 0.35 && believer.health >= 0.7) {
-    if (god.temper === "cruel") return null;
-    const murmur = god.temper === "kind" ? god.say("Te oí. Gracias a vos, por levantarte cada día.", "I heard you. Thank you, for getting up every day.") : god.say(`¿Gracias a quién? Soy ${god.name}, el divertido.`, `Thanks to whom? I am ${god.name}, the fun one.`);
-    return { id: "amen", weight: 0.45, prayer: prayer.id, actions: [{ power: "whisper", citizen: believer.id, text: murmur }], reason: { es: `${name} agradeció sin pedir nada`, en: `${name} gave thanks and asked for nothing` }, line: { es: `${name} habló con el cielo. El cielo contestó.`, en: `${name} spoke to the sky. The sky answered.` }, to: believer.id };
-  }
-  if (god.temper === "kind") {
-    return { id: "prayer", weight: 1.15, prayer: prayer.id, actions: mercy, reason: { es: `${name} me rezó: «${quote}»`, en: `${name} prayed to me: "${quote}"` }, line: { es: `Te escuché, ${name}. No estás hablando solo.`, en: `I heard you, ${name}. You are not talking to yourself.` }, to: believer.id };
-  }
-  if (god.temper === "trickster") {
-    return { id: "prayer", weight: 1, prayer: prayer.id, actions: [mercy[0], { power: "spawn_animal", species: "chicken", count: 3, x: believer.x, y: believer.y }], reason: { es: `${name} pidió algo y no aclaró que no quería gallinas`, en: `${name} asked for something and never said no chickens` }, line: { es: `Deseo concedido, ${name}. Las gallinas son de regalo.`, en: `Wish granted, ${name}. The chickens are a gift.` }, to: believer.id };
-  }
-  const devout = (god.followers[believer.id]?.fear ?? 0) + (god.followers[believer.id]?.faith ?? 0) > 0.5;
-  if (devout || v.altar) {
-    return { id: "prayer", weight: 0.8, prayer: prayer.id, actions: mercy.slice(0, 1), reason: { es: `${name} me rezó con miedo, y el miedo se paga`, en: `${name} prayed to me in fear, and fear deserves wages` }, line: { es: `Pediste bien, ${name}. Acordate de quién te contestó.`, en: `You asked well, ${name}. Remember who answered.` }, to: believer.id };
-  }
-  return { id: "prayer", weight: 0.75, prayer: prayer.id, actions: [{ power: "whisper", citizen: believer.id, text: god.say(`Te oí pedir «${quote}». Antes quiero un altar con mi nombre.`, `I heard you ask "${quote}". First I want an altar with my name.`) }], reason: { es: `${name} pidió sin ofrecer nada`, en: `${name} asked and offered nothing` }, line: { es: `${name} pide y pide. Que antes levante un altar.`, en: `${name} asks and asks. Let them raise an altar first.` } };
-}
-
 const MOVES = {
   kind: (v, god) => [
     v.foodPerHead < 1.5 && { id: "fill_pantry", agenda: "pantry", weight: 1.1, actions: [{ power: "stock", item: "meal", amount: Math.min(40, v.heads * 4) }], reason: { es: "en el almacén queda comida para muy poco", en: "the storehouse holds very little food" }, line: { es: "Hoy comen todos. Mañana que siembren.", en: "Today everyone eats. Tomorrow, let them sow." } },
@@ -154,7 +128,7 @@ const MOVES = {
     !v.playerDead && v.recentDead[0] && { id: "revive", agenda: "mend", weight: 0.7, actions: [{ power: "revive", citizen: v.recentDead[0].id }], reason: { es: `el pueblo llora a ${first(v.recentDead[0])}`, en: `the village mourns ${first(v.recentDead[0])}` }, line: { es: `Todavía no era la hora de ${first(v.recentDead[0])}.`, en: `It was not yet ${first(v.recentDead[0])}'s time.` } },
     v.playerVictim && { id: "mend_victim", agenda: "mend", weight: 1.05, actions: [{ power: "heal", citizen: v.playerVictim.id }], reason: { es: `el otro dios lastimó a ${first(v.playerVictim)}`, en: `the other god hurt ${first(v.playerVictim)}` }, line: { es: `Vos rompés, yo curo. Así no vamos a ningún lado, colega.`, en: `You break, I heal. This leads nowhere, colleague.` } },
     v.wounded && { id: "heal", agenda: "mend", weight: 0.95, actions: [{ power: "heal", citizen: v.wounded.id }], reason: { es: `${first(v.wounded)} tiene una herida fea`, en: `${first(v.wounded)} is badly hurt` }, line: { es: `Cerrá los ojos, ${first(v.wounded)}. Cuando los abras no va a doler.`, en: `Close your eyes, ${first(v.wounded)}. When you open them it will not hurt.` }, to: v.wounded.id },
-    v.predators[0] && { id: "drive_off", agenda: "mend", weight: 0.9, actions: v.predators.slice(0, 2).map((a) => ({ power: "destroy", target: a.id })), reason: { es: "hay fieras demasiado cerca de las casas", en: "there are beasts too close to the houses" }, line: { es: "Las fieras, lejos de mi gente.", en: "Beasts, away from my people." } },
+    v.predators[0] && { id: "drive_off", agenda: "mend", weight: 0.9, actions: [{ power: "destroy", target: v.predators[0].kind, count: Math.min(2, v.predators.filter((a) => a.kind === v.predators[0].kind).length) }], reason: { es: "hay fieras demasiado cerca de las casas", en: "there are beasts too close to the houses" }, line: { es: "Las fieras, lejos de mi gente.", en: "Beasts, away from my people." } },
     v.dry && v.farms[0] && { id: "rain", agenda: "pantry", weight: 0.7, actions: [{ power: "weather", weather: "rain", hours: 6 }], reason: { es: "la tierra está seca y los cultivos no crecen", en: "the soil is dry and the crops will not grow" }, line: { es: "Escuchen. Eso que golpea el techo es pan.", en: "Listen. What taps on the roof is bread." } },
     v.feud && { id: "reconcile", agenda: "peace", weight: 0.75, actions: [{ power: "bond", a: v.feud.a.id, b: v.feud.b.id, amount: 0.6 }], reason: { es: `${first(v.feud.a)} y ${first(v.feud.b)} no se soportan`, en: `${first(v.feud.a)} and ${first(v.feud.b)} cannot stand each other` }, line: { es: `${first(v.feud.a)}, ${first(v.feud.b)}: el valle es chico para tanto rencor.`, en: `${first(v.feud.a)}, ${first(v.feud.b)}: this valley is too small for such a grudge.` } },
     v.saddest && { id: "console", agenda: "peace", weight: 0.65, actions: [{ power: "need", citizen: v.saddest.id, need: "mood", amount: 0.5 }], reason: { es: `${first(v.saddest)} anda con el alma por el piso`, en: `${first(v.saddest)} has a heavy heart` }, line: { es: `Un poco de sol para ${first(v.saddest)}.`, en: `A little sunlight for ${first(v.saddest)}.` } },
@@ -169,10 +143,10 @@ const MOVES = {
     const deed = v.playerDeeds[v.playerDeeds.length - 1];
     return [
       fragile(v) && { id: "keep_audience", agenda: "robin", weight: 1.2, actions: [{ power: "stock", item: "meal", amount: v.heads * 3 }], reason: { es: "sin público no hay chiste", en: "no audience, no joke" }, line: { es: "Coman, coman. Con hambre nadie se ríe.", en: "Eat, eat. Nobody laughs on an empty stomach." } },
-      v.strangers && { id: "cupid", agenda: "matchmaker", weight: 0.75, actions: [{ power: "bond", a: v.strangers.a.id, b: v.strangers.b.id, amount: 0.9 }], reason: { es: `${first(v.strangers.a)} y ${first(v.strangers.b)} ni se miraban`, en: `${first(v.strangers.a)} and ${first(v.strangers.b)} barely looked at each other` }, line: { es: `${first(v.strangers.a)} acaba de notar las manos de ${first(v.strangers.b)}. De nada.`, en: `${first(v.strangers.a)} just noticed ${first(v.strangers.b)}'s hands. You are welcome.` } },
+      v.strangers && god.plot?.id !== "letters" && { id: "cupid", agenda: "matchmaker", weight: 0.75, actions: [{ power: "bond", a: v.strangers.a.id, b: v.strangers.b.id, amount: 0.9 }], reason: { es: `${first(v.strangers.a)} y ${first(v.strangers.b)} ni se miraban`, en: `${first(v.strangers.a)} and ${first(v.strangers.b)} barely looked at each other` }, line: { es: `${first(v.strangers.a)} acaba de notar las manos de ${first(v.strangers.b)}. De nada.`, en: `${first(v.strangers.a)} just noticed ${first(v.strangers.b)}'s hands. You are welcome.` } },
       a && b && a !== b && { id: "swap", agenda: "muddle", weight: 0.6, actions: [{ power: "move", citizen: a.id, x: b.x, y: b.y }, { power: "move", citizen: b.id, x: a.x, y: a.y }], reason: { es: `${first(a)} y ${first(b)} estaban demasiado cómodos en su lugar`, en: `${first(a)} and ${first(b)} were too comfortable where they stood` }, line: { es: `¿${first(a)} no estaba allá? ¿Y ${first(b)} no estaba acá?`, en: `Wasn't ${first(a)} over there? And ${first(b)} over here?` } },
       a && { id: "rumour", agenda: "muddle", weight: 0.55, actions: [{ power: "whisper", citizen: a.id, text: god.say("Las gallinas te están estudiando. No les des la espalda.", "The chickens are studying you. Do not turn your back on them.") }], reason: { es: `${first(a)} cree todo lo que oye`, en: `${first(a)} believes anything` }, line: { es: `Le conté un secreto a ${first(a)}. Es mentira, pero muy buena.`, en: `I told ${first(a)} a secret. It is a lie, but a very good one.` } },
-      v.weather !== "fog" && { id: "fog", agenda: "muddle", weight: 0.45, actions: [{ power: "weather", weather: "fog", hours: 4 }], reason: { es: "el día estaba demasiado claro", en: "the day was far too clear" }, line: { es: "¿Quién apagó el paisaje?", en: "Who switched off the landscape?" } },
+      v.weather !== "fog" && !god.plot && { id: "fog", agenda: "muddle", weight: 0.45, actions: [{ power: "weather", weather: "fog", hours: 4 }], reason: { es: "el día estaba demasiado claro", en: "the day was far too clear" }, line: { es: "¿Quién apagó el paisaje?", en: "Who switched off the landscape?" } },
       { id: "chickens", agenda: "muddle", weight: 0.45, actions: [{ power: "spawn_animal", species: "chicken", count: 6, x: v.center.x, y: v.center.y }], reason: { es: "la plaza estaba aburrida", en: "the square was dull" }, line: { es: "Seis gallinas en la plaza. Una es la jefa. Adivinen cuál.", en: "Six chickens in the square. One is in charge. Guess which." } },
       v.foodPerHead > 3 && { id: "robin_hood", agenda: "robin", weight: 0.7, actions: [{ power: "stock", item: "meal", amount: -5 }, { power: "give", citizen: lowest(v.living, (c) => c.needs.food).id, item: "meal", amount: 4 }], reason: { es: "el almacén rebalsa y alguien tiene los bolsillos vacíos", en: "the storehouse overflows and someone's pockets are empty" }, line: { es: `Nadie vio nada. Provecho, ${first(lowest(v.living, (c) => c.needs.food))}.`, en: `Nobody saw a thing. Enjoy, ${first(lowest(v.living, (c) => c.needs.food))}.` } },
       deed?.power === "build" && { id: "mirror_build", agenda: "mirror", weight: 0.85, actions: [{ power: "build", kind: "statue", name: god.say(`${god.name} estuvo acá`, `${god.name} was here`), x: deed.at?.x, y: deed.at?.y }], reason: { es: "el otro dios construyó algo y no quise ser menos", en: "the other god built something and I would not be outdone" }, line: { es: "Lindo edificio, colega. Le puse la firma.", en: "Nice building, colleague. I signed it." } },
@@ -183,8 +157,8 @@ const MOVES = {
   },
   cruel: (v, god) => [
     fragile(v) && { id: "spare", agenda: "harvest", weight: 1.3, actions: [{ power: "stock", item: "berries", amount: v.heads * 6 }], reason: { es: "si se mueren todos no queda nadie que me tema", en: "if they all die no one is left to fear me" }, line: { es: "Coman. No los salvo, los guardo.", en: "Eat. I am not saving you, I am keeping you." } },
-    !fragile(v) && v.loneliest && { id: "wolves", agenda: "dread", weight: v.night ? 0.85 : 0.5, actions: [{ power: "spawn_animal", species: "wolf", count: 2, ...awayFrom(v, v.loneliest, 9) }], reason: { es: `${first(v.loneliest)} anda sin compañía, lejos de todos`, en: `${first(v.loneliest)} is alone, far from everyone` }, line: { es: `Corré, ${first(v.loneliest)}. Me gusta cuando corren.`, en: `Run, ${first(v.loneliest)}. I like it when they run.` } },
-    !fragile(v) && v.weather !== "storm" && { id: "storm", agenda: "dread", weight: 0.6, actions: [{ power: "weather", weather: "storm", hours: 5 }], reason: { es: "hacía demasiado que el cielo no les hablaba", en: "the sky had been silent for too long" }, line: { es: "Escóndanse. El cielo también tiene mal día.", en: "Hide. The sky has bad days too." } },
+    !fragile(v) && !v.recentDead.length && v.loneliest && god.plot?.id !== "siege" && { id: "wolves", rest: 2, agenda: "dread", weight: v.night ? 0.85 : 0.5, actions: [{ power: "spawn_animal", species: "wolf", count: 2, ...awayFrom(v, v.loneliest, 9) }], reason: { es: `${first(v.loneliest)} anda sin compañía, lejos de todos`, en: `${first(v.loneliest)} is alone, far from everyone` }, line: { es: `Corré, ${first(v.loneliest)}. Me gusta cuando corren.`, en: `Run, ${first(v.loneliest)}. I like it when they run.` } },
+    !fragile(v) && v.weather !== "storm" && { id: "storm", rest: 2.4, agenda: "dread", weight: 0.45, actions: [{ power: "weather", weather: "storm", hours: 5 }], reason: { es: "hacía demasiado que el cielo no les hablaba", en: "the sky had been silent for too long" }, line: { es: "Escóndanse. El cielo también tiene mal día.", en: "Hide. The sky has bad days too." } },
     !fragile(v) && !v.altar && { id: "demand", agenda: "tribute", weight: 0.8, actions: [{ power: "omen", text: god.say(`Soy ${god.name}. Quiero un altar. Hasta que exista, la noche va a ser larga.`, `I am ${god.name}. I want an altar. Until it stands, the nights will be long.`) }], reason: { es: "todavía no hay un altar con mi nombre", en: "there is still no altar with my name" }, line: { es: "Se los dije claro. Una piedra con mi nombre, o sigo.", en: "I was clear. A stone with my name, or I go on." } },
     !v.altar && { id: "own_altar", agenda: "tribute", weight: 0.45, actions: [{ power: "build", kind: "shrine", name: god.say(`Altar del miedo a ${god.name}`, `Altar of dread to ${god.name}`) }], reason: { es: "pedí un altar y nadie levantó una piedra", en: "I asked for an altar and no one lifted a stone" }, line: { es: "Me cansé de esperar. Ahí tienen dónde arrodillarse.", en: "I grew tired of waiting. There, now you have a place to kneel." } },
     v.friends && { id: "discord", agenda: "discord", weight: 0.7, actions: [{ power: "bond", a: v.friends.a.id, b: v.friends.b.id, amount: -0.8 }], reason: { es: `${first(v.friends.a)} y ${first(v.friends.b)} se querían demasiado`, en: `${first(v.friends.a)} and ${first(v.friends.b)} were too fond of each other` }, line: { es: `Pregúntenle a ${first(v.friends.a)} qué piensa hoy de ${first(v.friends.b)}.`, en: `Ask ${first(v.friends.a)} what they think of ${first(v.friends.b)} today.` } },
@@ -218,14 +192,14 @@ export function rankMoves(v, god) {
     return dead.length ? [{ id: "restart", weight: 2, actions: [{ power: "revive", citizen: dead[dead.length - 1].id }], reason: { es: "el valle quedó vacío", en: "the valley is empty" }, line: { es: "Un dios sin nadie es apenas viento.", en: "A god with no one is only wind." } }] : [];
   }
   const pleas = god.prayers.slice(-4).map((p) => {
-    const move = answerPrayer(v, god, p);
+    const move = answerPrayer(v, god, p, { isHarmful });
     return move && p.plea && move.id === "prayer" ? { ...move, weight: move.weight * 1.6 } : move;
   });
   const moves = [...pleas, ...MOVES[god.temper](v, god)].filter(Boolean);
   return moves
     .map((m) => {
       const last = god.lastMoves[m.id];
-      const rest = last === undefined ? 1 : Math.min(1, (v.sim.time - last) / (DAY_SECONDS * (m.weight > 0.9 ? 0.4 : m.id === "demand" ? 2 : 1.3)));
+      const rest = last === undefined ? 1 : Math.min(1, (v.sim.time - last) / (DAY_SECONDS * (m.rest ?? (m.weight > 0.9 ? 0.4 : m.id === "demand" ? 2 : 1.3))));
       const focus = m.agenda && m.agenda === god.agenda?.id ? 1.45 : 1;
       const cost = m.actions.reduce((s, a) => s + costOf(v.sim, a), 0);
       return { ...m, cost, score: m.weight * focus * (0.05 + 0.95 * rest) };

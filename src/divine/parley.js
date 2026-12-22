@@ -19,6 +19,7 @@ const DEALS = [
 const QUESTION = /^(?:y |pero |che |and |but |so )?(?:por ?que|quien|que|como|cuando|cuanto|cuanta|donde|cual|acaso|why|who|what|how|when|where|which|did|do|are|is|have)\b/;
 const ACCUSING = /\b(mataste|hiciste|mandaste|trajiste|destruiste|rompiste|lastimaste|quemaste|arruinaste|robaste|asustaste|you (?:killed|sent|did|made|destroyed|broke|hurt|burned|ruined|stole))\b/;
 const TOPICS = [
+  ["trade", /\b(que (?:queres|quieres|pedis|pides) (?:a cambio|para (?:parar|frenar|cortarla|dejar\w*|irte))|cuanto (?:queres|quieres|pedis|cuesta que)|que te (?:doy|tengo que dar)|negoci\w+|tregua|hagamos (?:un trato|las paces)|what do you want (?:in return|to stop)|name your price|truce|let'?s (?:negotiate|make a deal))\b/],
   ["promises", /\b(promes\w*|prometiste|trato|tratos|pacto|palabra|promised?|promises|deal|deals|pact)\b/],
   ["why", /\b(por ?que (?:hiciste|mataste|mandaste|destruiste|lastimaste|tiraste|trajiste)|why did you)\b/],
   ["deeds", /\b(que (?:hiciste|estuviste haciendo|has hecho)|por ?que (?:hiciste|mataste|mandaste|destruiste|lastimaste)|what (?:did you do|have you done|have you been)|why did you)\b/],
@@ -137,7 +138,7 @@ export function readParley(sim, input, language) {
     if (give && get) return { kind: "deal", give, get: get.avoid ? { avoid: get.avoid } : { wanted: gist(get.actions[0]) } };
   }
   const topic = TOPICS.find(([, words]) => words.test(plain))?.[0];
-  if (topic && (asks || ["agenda", "self", "opinion", "deeds", "why"].includes(topic))) return { kind: "question", topic };
+  if (topic && (asks || ["trade", "agenda", "self", "opinion", "deeds", "why"].includes(topic))) return { kind: "question", topic };
   if (ACCUSING.test(plain)) return { kind: "accusation", people: matchCitizens(sim, text).map((m) => m.citizen.id) };
   if (!asks && STOP.test(plain)) return { kind: "avoid", filter: readAvoid(sim, text) };
   if (YES.test(plain)) return { kind: "yes" };

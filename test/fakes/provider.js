@@ -189,6 +189,8 @@ export async function startFakeProvider({ port = 0, seed = "fake", keys = { open
     const { system, user, limit } = readBody(route.service, route.wire, body);
     const entry = { service: route.service, wire: route.wire, model: id, body, headers: request.headers, system, user, session: request.headers["x-opencode-session"] ?? null };
     Object.assign(entry, think({ model: id, system, user, seed: `${seed}:${turn}` }));
+    const scripted = settings.script?.(entry);
+    if (scripted) entry.answer = scripted;
     entry.name = entry.scene?.name ?? null;
     entry.fault = faultFor(entry);
     requests.push(entry);

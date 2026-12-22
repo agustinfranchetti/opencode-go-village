@@ -14,13 +14,14 @@ const { placeOf, weightOf } = await import(new URL("herald.js", ui));
 const { troubleOf } = await import(new URL("trouble.js", ui));
 const { describeTrouble, mindsVerdict } = await import(new URL("minds.js", ui));
 const { createDescriber, thing } = await import(new URL("describe.js", ui));
+const { createConversations } = await import(new URL("dialogue.js", ui));
 const { POWERS } = await import("../src/shared/content.js");
 
 const people = { v1: "Mara", v2: "Oskar", v3: "Lía" };
 const nameOf = (id) => people[id] ?? null;
 const saga = createSaga({ person: (id, name) => nameOf(id) ?? name ?? "alguien", nameOf, rivalName: () => "Vorn", living: () => 12 });
 const tell = (events, options = { today: 3 }) => saga.chapters(events, options);
-const prose = (chapter) => chapter.paragraphs.map((words) => words.join("")).join("\n");
+const prose = (chapter) => chapter.paragraphs.map((words) => words.flat(Infinity).join("")).join("\n");
 const at = (type, day, hour, fields = {}) => ({ type, day, hour, t: day * 1000 + hour + 0.37, ...fields });
 
 describe("the village story", () => {
@@ -140,4 +141,68 @@ test("every fixed text key used by the interface exists", () => {
     for (const [, key] of source.matchAll(/\bt(?:List|Parts)?\((?:[^()"`]*\? )?"([\w.]+)"/g)) if (!(key in DICTIONARIES.es)) missing.push(`${name}: ${key}`);
   }
   assert.deepEqual(missing, []);
+});
+
+describe("how deeds are told", () => {
+  const describer = () => createDescriber({ state: { citizens: new Map(), nameOf, living: () => [], rival: null }, onPerson() {} });
+
+  test("arrivals, animals and losses read as sentences in both languages", () => {
+    setLanguage("es");
+    const { deed, deeds } = describer();
+    assert.equal(deed("spawn_villager", { names: ["Amparo Arrieta"] }), "llegó Amparo Arrieta");
+    assert.equal(deed("spawn_animal", { species: "chicken", count: 2 }), "llegaron 2 gallinas al valle");
+    assert.equal(deed("spawn_animal", { species: "bear", count: 1 }), "llegó un oso al valle");
+    assert.equal(deed("destroy", { target: "bear", count: 1 }), "del mundo se borró un oso");
+    assert.equal(deed("plant", { node: "tree", count: 3 }), "aparecieron 3 árboles");
+    const house = () => ({ ok: true, power: "build", params: { kind: "house" } });
+    assert.deepEqual(deeds([house(), house(), house(), { ok: false, power: "build", params: { kind: "house" } }]), ["aparecieron 3 casas"]);
+    setLanguage("en");
+    assert.equal(deed("spawn_animal", { species: "wolf", count: 2 }), "2 wolves came to the valley");
+    setLanguage("es");
+  });
+
+  test("the end of a whole village is told in the singular", () => {
+    setLanguage("es");
+    const { deed } = createDescriber({ state: { citizens: new Map(), nameOf: (id) => `N${id}`, living: () => ["v1"], rival: null }, onPerson() {} });
+    const six = ["v2", "v3", "v4", "v5", "v6", "v7"];
+    assert.equal(deed("kill", { citizen: "all" }, { affected: six }), "murió todo el pueblo");
+    assert.equal(deed("kill", { citizen: six }, { affected: six }), "murieron Nv2, Nv3, Nv4 y 3 más");
+  });
+
+  test("setting something on fire is told as fire, by either god", () => {
+    setLanguage("es");
+    const { deed } = describer();
+    const fire = { kind: "tavern", name: "Taberna de Simón", fire: true, count: 1 };
+    assert.equal(deed("destroy", fire), "prendiste fuego la taberna de Simón");
+    assert.equal(deed("destroy", fire, { by: "rival" }), "prendió fuego la taberna de Simón");
+    const text = prose(tell([at("power", 3, 9, { power: "destroy", by: "player", ok: true, params: fire, affected: ["b1"] })])[0]);
+    assert.match(text, /prendiste fuego la taberna de Simón/);
+    assert.doesNotMatch(text, /del mundo/);
+  });
+
+  test("names are joined to what they name", () => {
+    setLanguage("es");
+    assert.equal(thing("farm", "Campo de Nicanor"), "el campo de Nicanor");
+    assert.equal(thing("statue", "Senquer, el favorito"), "la estatua «Senquer, el favorito»");
+  });
+
+  test("a building lost to a meteor is told once, and each season of the day is kept", () => {
+    setLanguage("es");
+    const [chapter] = tell([
+      at("power", 3, 8, { power: "season", by: "player", ok: true, params: { season: "winter" } }), at("power", 3, 9, { power: "season", by: "player", ok: true, params: { season: "summer" } }),
+      at("tale", 3, 10, { kind: "meteor", texts: { es: "Una roca de fuego cayó del cielo. No quedó nada en pie: la taberna de Simón.", en: "" } }), at("destroyed", 3, 10, { building: "b1", kind: "tavern", name: "Taberna de Simón" }),
+    ]);
+    const text = prose(chapter);
+    assert.equal(text.match(/taberna de Simón/g).length, 1);
+    assert.match(text, /trajiste el invierno y trajiste el verano/);
+  });
+});
+
+test("greetings in passing stay out of the conversation", async () => {
+  const past = [{ type: "say", from: "v1", to: "player", text: "¡Buenas!", greeting: true }, { type: "say", from: "v1", to: "player", text: "Te esperaba." }];
+  const conversations = createConversations({ state: { citizens: new Map(), nameOf }, net: { history: async () => ({ events: past.map((data) => ({ data })) }) }, explain: String });
+  conversations.event({ type: "say", from: "v1", to: "player", text: "¡Ey! ¿Todo bien?", greeting: true });
+  assert.equal(conversations.threadOf("v1").lines.length, 0);
+  await conversations.recall("v1");
+  assert.deepEqual(conversations.threadOf("v1").lines.map((line) => line.text), ["Te esperaba."]);
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
-import { Vector3 } from "three";
+import { PerspectiveCamera, Vector3 } from "three";
 import { BUILDING_KINDS, BUILDINGS, TERRAIN } from "../src/shared/content.js";
 import { daylight, makeSnapshot, makeTickState } from "./fixtures/snapshot.js";
 
@@ -15,6 +15,8 @@ const { Field } = await import("../public/js/render/field.js");
 const { buildModel, facingOf } = await import("../public/js/render/models.js");
 const { createBuildings, progressOf } = await import("../public/js/render/buildings.js");
 
+const { createCameraRig } = await import("../public/js/render/camera.js");
+const { inCrown } = await import("../public/js/render/nodes.js");
 const { Pace, tierFor } = await import("../public/js/render/gauge.js");
 const { chunkIndex } = await import("../public/js/render/terrain.js");
 
@@ -206,4 +208,41 @@ test("fire, damage and the camera's veil change how a building is drawn", () => 
   step(2);
   assert.ok(buildings.records.get(house.id).uniforms.uHarm.value.y < 0.01);
   buildings.dispose();
+});
+
+test("roofs, eaves and tree crowns count as things that hide a person", () => {
+  const field = makeField();
+  const buildings = createBuildings(field, { onEmitters() {} });
+  buildings.init(world.buildings);
+  for (let t = 0; t < 1; t += 0.05) buildings.update(0.05, { hour: 12, night: 0 });
+  const house = world.buildings.find((b) => b.kind === "house" && b.status === "done");
+  const { root, model } = buildings.records.get(house.id);
+  const inTheWay = buildings.screens(house.x + 1, house.y + 1, 8);
+  const { array } = model.geometry.attributes.position;
+  let hits = 0;
+  for (let i = 0; i < array.length; i += 3) if (inTheWay(root.position.x + array[i], root.position.y + array[i + 1], root.position.z + array[i + 2])) hits++;
+  assert.ok(hits / (array.length / 3) > 0.95, `${hits} of ${array.length / 3}`);
+  assert.equal(inTheWay(root.position.x, root.position.y + model.height + 2, root.position.z), false);
+  buildings.dispose();
+  assert.equal(inCrown("oakA", 0, 2.3, 0), true);
+  assert.equal(inCrown("oakA", 0, 5, 0), false);
+  assert.equal(inCrown("pineA", 0.6, 1, 0), true);
+  assert.equal(inCrown("pineA", 0.9, 3, 0), false);
+});
+
+test("the camera looks for an angle from which the person can be seen", (context) => {
+  const quiet = { style: {}, addEventListener() {}, removeEventListener() {} };
+  const before = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, { window: quiet, document: quiet });
+  context.after(() => Object.assign(globalThis, before));
+  const flat = { heightAt: () => 0, size: 72, raycast: () => null };
+  const rigWith = (inTheWay) => createCameraRig({ camera: new PerspectiveCamera(), element: quiet, getField: () => flat, obstructs: () => false, screens: () => inTheWay, poseOf: () => ({ x: 20, y: 20, size: 1, facing: 0 }), avatarPose: () => null, emit() {} });
+  const ask = { x: 20, z: 20, distance: 5.5, yaw: 0, tilt: 0 };
+  assert.deepEqual(rigWith(() => false).vantage(ask), { yaw: 0, tilt: 0, hidden: 0, score: 0 });
+  const walled = rigWith((x, y, z) => z > 21 && z < 22 && y < 6).vantage(ask);
+  assert.equal(walled.hidden, 0);
+  assert.ok(Math.abs(walled.yaw) > 0.8);
+  const hedged = rigWith((x, y, z) => Math.abs(Math.hypot(x - 20, z - 20) - 1.2) < 0.15 && y < 1.4).vantage(ask);
+  assert.equal(hedged.hidden, 0);
+  assert.ok(hedged.tilt > 0);
 });

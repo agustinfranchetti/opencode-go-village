@@ -5,7 +5,7 @@ import { applyPower } from "../src/divine/powers.js";
 import { createSim } from "../src/sim/Sim.js";
 import { heartOf } from "../src/sim/feelings.js";
 import { tell } from "../src/sim/chronicle.js";
-import { arcEnding, TALE_KINDS, taleTexts } from "../src/sim/lore.js";
+import { arcEnding, pleaLine, TALE_KINDS, taleTexts } from "../src/sim/lore.js";
 import { ignite } from "../src/sim/fate/fire.js";
 import { bleed, fade, fallIll } from "../src/sim/fate/fever.js";
 import { beginArc } from "../src/sim/fate/arcs.js";
@@ -13,6 +13,8 @@ import { makePeace, marry, startBrawl, suited } from "../src/sim/fate/bonds.js";
 import { roomFor } from "../src/sim/fate/family.js";
 import { rememberPlea, urgentWish } from "../src/sim/fate/prayers.js";
 import { startTask } from "../src/sim/tasks.js";
+import { museOn } from "../src/sim/musing.js";
+import { recollect } from "../src/mind/folkMemory.js";
 
 const rosterOf = (n) => Array.from({ length: n }, (_, i) => ({ id: `v${i + 1}`, modelId: `mock:${i % 4}`, modelName: "Mock", age: 30 }));
 const village = (seed, n = 12, extra = {}) => createSim({ seed, roster: rosterOf(n), language: "es", ...extra });
@@ -490,4 +492,44 @@ test("names of places read like Spanish inside a sentence", () => {
   assert.equal(taleTexts("fire", { building: "La casa de Alba", dry: false }).es.includes("La casa"), false);
   assert.match(taleTexts("fire", { building: "Taller de Amparo" }).es, /el taller de Amparo/);
   assert.doesNotMatch(taleTexts("fireLost", { building: "Taller de Amparo" }).es, /(?<!\p{L})(de|a) el(?!\p{L})/u);
+});
+
+test("a fire set by a god is not blamed on lightning", () => {
+  const sim = village(41, 6);
+  const heard = listen(sim);
+  const house = houseOf(sim);
+  assert.ok(applyPower(sim, { power: "destroy", target: house.id, fire: true }).ok);
+  const [tale] = heard.tales("fire");
+  assert.doesNotMatch(tale.texts.es, /rayo/);
+  assert.match(tale.texts.es, /mano de un dios/);
+  assert.match(tale.texts.en, /hand of a god/);
+});
+
+test("nobody hums about the weather right after a disaster", () => {
+  const sim = village(33, 14);
+  toMorning(sim);
+  const calm = /nada mal este lugar|todo parece posible|tarareando|Si mañana es igual|a nado/;
+  sim.fate.state.wrathUntil = sim.time + DAY_SECONDS;
+  const thoughts = Array.from({ length: 60 }, (_, i) => museOn(sim, sim.living()[i % sim.living().length])).filter(Boolean);
+  assert.ok(thoughts.length > 5);
+  assert.ok(thoughts.every((text) => !calm.test(text)));
+});
+
+test("two people do not pray with the same words one after the other", () => {
+  const sim = village(33, 6);
+  const used = [];
+  const said = Array.from({ length: 3 }, () => pleaLine(sim.rng, "es", "thanks", {}, used));
+  assert.equal(new Set(said).size, said.length);
+});
+
+test("asked about a meteor or a neighbour, people answer from memory", () => {
+  const scene = {
+    language: "es", memories: [{ day: 1, text: "Vi arder la taberna, el fuego llegaba al cielo." }], me: { id: "a", sights: [] },
+    people: [{ id: "b", name: "Alma Paz", affinity: 0, alive: true }],
+    village: { day: 3, recent: [{ kind: "meteor", day: 2, text: "Una roca de fuego cayó del cielo." }, { kind: "arcDone", day: 2, text: "Alma terminó su mural." }] },
+  };
+  assert.match(recollect(scene, "¿Te acordás del meteorito?").vars.memory, /roca de fuego/);
+  assert.match(recollect(scene, "¿Te acordás del incendio?").vars.memory, /arder la taberna/);
+  assert.match(recollect(scene, "Do you remember Alma?").vars.memory, /mural/);
+  assert.equal(recollect(scene, "¿Te acordás de lo que te dije?"), null);
 });

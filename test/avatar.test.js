@@ -271,3 +271,39 @@ test("looks agree with names", () => {
   }
   assert.equal(new Set(sim.citizens.map((c) => c.look.gender)).size, 2);
 });
+
+test("whoever is being read to stays put while the conversation is open", () => {
+  const sim = village(34, 8);
+  const c = sim.living().find((o) => !o.inside && !o.sleeping && !o.cradle);
+  enterBeside(sim, c);
+  assert.ok(sim.attend(c.id).ok);
+  const from = { x: c.x, y: c.y };
+  for (let i = 0; i < 12; i++) {
+    run(sim, 4);
+    assert.ok(sim.attend(c.id, { keep: true }).ok, `gone after ${(i + 1) * 4} s`);
+  }
+  assert.ok(gapOf(c, from) < 2, `drifted ${gapOf(c, from)}`);
+  assert.ok(run(sim, 15, () => !c.conversation));
+  assert.equal(sim.attend(c.id, { keep: true }).ok, false);
+  assert.equal(c.conversation?.with === "player", false);
+});
+
+test("a stranger is greeted as a stranger until a miracle gives the god away", () => {
+  const greetings = (miracle) => {
+    const sim = village(12, 8);
+    const events = listen(sim);
+    for (const c of sim.living()) Object.assign(c.belief, { divine: true, faith: 0.5, fear: 0, seen: 3 });
+    const c = sim.living().find((o) => !o.inside && !o.sleeping && !o.cradle);
+    enterBeside(sim, c);
+    if (miracle) sim.avatar.act({ kind: "bless", target: c.id });
+    run(sim, 150);
+    return { sim, kneels: events.filter((e) => e.type === "react" && e.react === "kneel").length, said: events.filter((e) => e.greeting).map((e) => e.text) };
+  };
+  const quiet = greetings(false);
+  const known = greetings(true);
+  const divine = /bendito|cuidarnos|mi dios/i;
+  assert.ok(quiet.said.length && quiet.said.every((text) => !divine.test(text)), quiet.said.join(" | "));
+  assert.equal(quiet.kneels, 0);
+  assert.ok(known.said.some((text) => divine.test(text)) || known.kneels > 0);
+  assert.equal(quiet.sim.avatar.nameFor(quiet.sim.living()[0]) === known.sim.avatar.nameFor(known.sim.living()[0]), false);
+});

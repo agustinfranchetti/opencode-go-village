@@ -394,3 +394,19 @@ test("walls between the eye and a head are noticed", () => {
   assert.equal(blocked({ x: 0, y: 6, z: 0 }, { x: 10, y: 5, z: 0 }, wall), false);
   assert.equal(blocked({ x: 0, y: 1, z: 0 }, { x: 3, y: 1, z: 0 }, wall), false);
 });
+
+test("bubbles keep clear of the panels and bars laid over the village", () => {
+  const bar = { left: 0, right: 1200, top: 0, bottom: 73 };
+  const [under] = settle([{ x: 400, y: 90, w: 160, h: 60 }], { width: 1200, walls: [bar] });
+  assert.ok(under.fits && 90 - under.shift - 60 >= bar.bottom);
+  const panel = { left: 320, right: 480, top: 200, bottom: 280 };
+  const [beside] = settle([{ x: 400, y: 290, w: 160, h: 60 }], { width: 1200, walls: [panel] });
+  const box = { left: 400 + beside.dx - 80, right: 400 + beside.dx + 80, top: 290 - beside.shift - 60, bottom: 290 - beside.shift };
+  assert.ok(beside.fits && (box.right <= panel.left || box.left >= panel.right || box.bottom <= panel.top || box.top >= panel.bottom));
+});
+
+test("nobody's bubble covers the face of whoever you are looking at", () => {
+  const faces = [{ owner: "b", x: 400, y: 330, r: 400, firm: true }];
+  assert.equal(settle([{ x: 400, y: 380, w: 160, h: 60, owner: "a" }], { width: 1200, faces })[0].fits, false);
+  assert.equal(settle([{ x: 400, y: 380, w: 160, h: 60, owner: "a" }], { width: 1200, faces: [{ ...faces[0], firm: false }] })[0].fits, true);
+});

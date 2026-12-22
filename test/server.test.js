@@ -16,8 +16,9 @@ import { applyPower } from "../src/divine/powers.js";
 import { createRivalGod } from "../src/divine/RivalGod.js";
 import { interpretLocally, interpretWill } from "../src/divine/interpret.js";
 import { createVigil } from "../src/divine/vigil.js";
+import { createBudget } from "../src/mind/Budget.js";
 import { createSim } from "../src/sim/Sim.js";
-import { explainListenError, startServer } from "../src/server/start.js";
+import { explainStartError, startServer } from "../src/server/start.js";
 import { createVillageFounder } from "../src/server/village.js";
 import { SAVE_VERSION, createMemoryStore, openSqlite, openStore } from "../src/store/Store.js";
 
@@ -244,6 +245,31 @@ describe("http", () => {
     assert.equal((await rawRequest(village.url, { method: "POST", target: "/api/sim", headers: { "sec-fetch-site": "cross-site" } })).status, 403);
   });
 
+  test("the spending cap changes at once, is checked, and only from this page", async () => {
+    const budget = createBudget({ usdPerHour: 0.6 });
+    const saves = [];
+    const { url } = await boot({ store: { ...createMemoryStore(), persistent: true, save: (id, day, data) => saves.push(data.budget) }, overrides: { budget, gateway: { status: () => ({ mode: "live", budget: budget.status() }) } } });
+    const set = async (cap) => (await post(`${url}/api/budget`, { cap })).json();
+    const page = connect(url);
+    await page.opened;
+    const off = await set("off");
+    assert.deepEqual([off.ok, off.saved, off.budget.unlimited, off.budget.capUsdPerHour, off.budget.source], [true, true, true, null, "game"]);
+    assert.equal(saves.at(-1).chosen, "off");
+    await page.until((m) => m.type === "patch" && m.data.minds?.budget?.unlimited);
+    assert.equal((await set(2)).budget.capUsdPerHour, 2);
+    assert.equal((await set(0)).budget.capUsdPerHour, 0);
+    assert.deepEqual([(await set("env")).budget.capUsdPerHour, budget.status().source], [0.6, "env"]);
+    for (const cap of [-1, 1001, "2", null, [], {}, true, "infinity"]) assert.equal((await post(`${url}/api/budget`, { cap })).status, 400, JSON.stringify(cap));
+    assert.equal((await post(`${url}/api/budget`, '{"cap":1e999}')).status, 400);
+    assert.equal((await post(`${url}/api/budget`, {})).status, 400);
+    assert.equal((await fetch(`${url}/api/budget`)).status, 405);
+    assert.equal((await post(`${url}/api/budget`, { cap: "off" }, { origin: "http://evil.example" })).status, 403);
+    assert.equal((await rawRequest(url, { method: "POST", target: "/api/budget", headers: { host: "evil.example" } })).status, 403);
+    assert.equal(budget.status().capUsdPerHour, 0.6);
+    assert.equal((await post(`${village.url}/api/budget`, { cap: 1 })).status, 503);
+    page.ws.close();
+  });
+
   test("a will reports what was really done", async () => {
     const done = await (await post(`${village.url}/api/will`, { text: "que llueva" })).json();
     assert.equal(done.ok, true);
@@ -251,6 +277,84 @@ describe("http", () => {
     const nothing = await (await post(`${village.url}/api/will`, { text: "nada" })).json();
     assert.equal(nothing.ok, false);
     assert.deepEqual(nothing.results, []);
+  });
+
+  test("a harmful wish read without a model waits for a yes, by button or in words", async () => {
+    const real = createSim({ seed: "duda", language: "es" });
+    const done = [];
+    const readings = {
+      "matá a todos": { actions: [{ power: "kill", citizen: "all" }] },
+      "que nieve": { actions: [{ power: "weather", weather: "snow" }] },
+      "de noche matá a uno": { actions: [], later: [{ when: { kind: "night" }, every: false, order: "matá a uno", condition: "de noche", foreseen: [{ power: "kill", citizen: "v1" }] }] },
+      "el model manda": { source: "model", kind: "order", actions: [{ power: "kill", citizen: "v1" }] },
+      "el model duda": { source: "model", kind: "order", ask: "¿La mato?", actions: [{ power: "kill", citizen: "v1" }] },
+      "no lo mates": { source: "model", kind: "order", doubt: true, capped: false, actions: [{ power: "kill", citizen: "v1" }] },
+      "el model pregunta": { source: "model", kind: "order", ask: "¿Que llueva?", actions: [{ power: "weather", weather: "rain" }] },
+      "sin plata": { capped: true, actions: [{ power: "kill", citizen: "v1" }] },
+      "ponele que sí": { source: "model", kind: "confirm", actions: [] },
+    };
+    const doom = await boot({
+      modules: { ...stubModules(), createSim: () => real },
+      overrides: {
+        applyPower: (sim, action) => (done.push(action.power), { ok: true, power: action.power, params: {} }),
+        interpretWill: async (text) => ({ later: [], note: "hecho", source: "local", ...(readings[text] ?? { actions: [] }) }),
+      },
+    });
+    const send = async (body) => (await post(`${doom.url}/api/will`, body)).json();
+    const will = (text) => send({ text });
+
+    const first = await will("matá a todos");
+    assert.deepEqual([first.ok, first.source, first.results], [false, "local", []]);
+    assert.match(first.ask.text, /mataría a todos \(\d+ personas\).*¿Lo hago\?/);
+    assert.deepEqual(done, []);
+    assert.equal((await send({ confirm: true, id: "otra" })).ok, false);
+    const sworn = await send({ confirm: true, id: first.ask.id });
+    assert.deepEqual([sworn.ok, sworn.results.length, done], [true, 1, ["kill"]]);
+    assert.equal((await send({ confirm: true, id: first.ask.id })).ok, false);
+
+    const second = await will("matá a todos");
+    assert.equal((await send({ confirm: false, id: second.ask.id })).ask, undefined);
+    assert.equal((await will("sí")).ok, false);
+    await will("matá a todos");
+    assert.equal((await will("dale")).ok, true);
+    await will("matá a todos");
+    assert.match((await will("no")).note, /no hago nada/);
+    await will("matá a todos");
+    assert.equal((await will("que nieve")).ok, true);
+    assert.equal((await will("sí")).ok, false);
+    assert.deepEqual(done, ["kill", "kill", "weather"]);
+
+    assert.match((await will("de noche matá a uno")).ask.text, /pendiente: de noche, mataría a/);
+    const clear = await will("el model manda");
+    assert.deepEqual([clear.ok, clear.source, clear.ask], [true, "model", undefined]);
+    assert.match((await will("el model duda")).ask.text, /mataría a .*¿La mato\?$/);
+    assert.equal((await will("ponele que sí")).ok, true);
+    assert.deepEqual(done, ["kill", "kill", "weather", "kill", "kill"]);
+
+    assert.match((await will("no lo mates")).ask.text, /mataría a/);
+    assert.equal((await will("el model pregunta")).ask.text, "¿Que llueva?");
+    const broke = await will("sin plata");
+    assert.deepEqual([broke.capped, broke.source], [true, "local"]);
+    const again = await will("mmm");
+    assert.equal(again.ask.text, broke.ask.text);
+    doom.host.village.held.at -= 200_000;
+    assert.equal((await send({ confirm: true, id: again.ask.id })).ok, false);
+    assert.equal(done.length, 5);
+  });
+
+  test("a law written with the tool is read too, and says what came of it", async () => {
+    const read = [];
+    const court = await boot({
+      modules: { ...stubModules(), createSim: () => createSim({ seed: "ley", language: "es" }) },
+      overrides: {
+        interpretWill: async (text, { decree }) => (read.push([text, decree]), { source: "model", kind: "law", later: [], note: "Es ley.", actions: [{ power: "law", text, effect: "ban_hunting" }] }),
+      },
+    });
+    const law = async (body) => (await post(`${court.url}/api/power`, { power: "law", ...body })).json();
+    const done = await law({ text: "Los bichos no se tocan" });
+    assert.deepEqual([done.ok, done.params.effect, done.source, done.note], [true, "ban_hunting", "model", "Es ley."]);
+    assert.deepEqual([(await law({ text: "Vivan bien", effect: "none" })).params.effect, (await law({ text: "Todos adentro", effect: "curfew" })).params.effect], ["none", "curfew"]);
+    assert.deepEqual(read, [["Los bichos no se tocan", true]]);
   });
 
   test("talk, rival, speed and avatar", async () => {
@@ -457,7 +561,8 @@ describe("live", () => {
     const { running } = await boot();
     const second = await boot().then((v) => v);
     await assert.rejects(startServer({ host: second.host, port: running.port, log: quiet }), (error) => {
-      assert.match(explainListenError(error, running.port, "127.0.0.1"), /already in use/);
+      assert.match(explainStartError(error, { port: running.port, language: "en" }), /already in use.*PORT=\d+ in \.env/);
+      assert.match(explainStartError(error, { port: running.port, language: "es" }), /ya está ocupado.*PORT=\d+ en \.env/);
       return true;
     });
     await second.running.close();
@@ -489,6 +594,29 @@ describe("store", () => {
     assert.equal(history.events[0].data.text, "nadie pasa hambre");
     await second.running.close();
     reopened.close();
+  });
+
+  test("the cap chosen in the game is there after a restart, also in a new village", async () => {
+    const file = path.join(folder, "cap.db");
+    const live = async (usdPerHour) => {
+      const store = await openStore(file, { log: quiet });
+      const budget = createBudget({ usdPerHour });
+      const saved = store.load();
+      budget.hydrate(saved?.data.budget);
+      const { running, url } = await boot({ store, saved, overrides: { budget } });
+      return { budget, url, close: async () => (await running.close(), store.close()) };
+    };
+    const first = await live(0.6);
+    assert.equal((await (await post(`${first.url}/api/budget`, { cap: "off" })).json()).saved, true);
+    await post(`${first.url}/api/reset`, { seed: "otro" });
+    await first.close();
+    const second = await live(0.6);
+    assert.deepEqual([second.budget.status().unlimited, second.budget.status().source], [true, "game"]);
+    await post(`${second.url}/api/budget`, { cap: "env" });
+    await second.close();
+    const third = await live(3);
+    assert.deepEqual([third.budget.status().capUsdPerHour, third.budget.status().source], [3, "env"]);
+    await third.close();
   });
 
   test("ignores saves from another version and never deletes them", async () => {

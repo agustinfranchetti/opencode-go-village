@@ -1,6 +1,10 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config.js";
 import { applyPower } from "../src/divine/powers.js";
@@ -57,6 +61,76 @@ describe("a talk with a villager", () => {
     assert.equal(deal.tone, "warm");
     assert.ok(await stage.run(20, () => citizen.task?.action === "gather" && citizen.task.params.item === "wood"), `doing ${citizen.task?.action}`);
     assert.ok(citizen.memories.some((memory) => /Quedamos en que yo iba a talar madera/.test(memory.text)));
+  }));
+
+  it("does what its model agreed to, even if it was not on the list, and nothing else", () => on({ seed: "encargo" }, async (stage) => {
+    const [citizen] = stage.sim.citizens;
+    settle(citizen);
+    await stage.enterNear(citizen);
+    const says = (text, rest = {}) => (stage.provider.settings.script = (entry) => (entry.kind === "talk" ? { say: { text, tone: "warm" }, ...rest } : null));
+    const other = stage.sim.citizens.at(-1);
+    says("Voy a verlo.", { do: { action: "talk", to: other.name.split(" ")[0] } });
+    await stage.talk(citizen.id, `Andá a hablar con ${other.name.split(" ")[0]}`);
+    assert.ok(await stage.run(8, () => citizen.task?.action === "talk" && citizen.task.params.to === other.id && citizen.task.source !== "instinct"), JSON.stringify(citizen.task));
+    says("No, no construyo nada.");
+    const before = stage.sim.world.buildings.size;
+    await stage.talk(citizen.id, "Construí una casa");
+    await stage.run(10);
+    assert.notEqual(citizen.task?.action, "build", "what the model did not put in its answer is not done");
+    assert.equal(stage.sim.world.buildings.size, before);
+    says("Dale, voy.", { do: { action: "help_build", site: "la catedral" } });
+    const excuse = await stage.talk(citizen.id, "Ayudá con la catedral");
+    assert.match(excuse.text, /^Dale, voy\. .*no puedo/);
+    assert.notEqual(citizen.task?.action, "help_build");
+    for (const { user } of stage.provider.requests.filter((entry) => entry.kind === "talk")) assert.doesNotMatch(user, /<- lo que te pide/);
+  }));
+
+  it("a shout moves the others only the way the one who answers understood it", () => on({ seed: "grito" }, async (stage) => {
+    const [citizen, ...rest] = stage.sim.citizens;
+    await stage.enterNear(citizen);
+    const crowd = () => {
+      for (const c of rest) {
+        Object.assign(c, { x: stage.sim.avatar.x + 2, y: stage.sim.avatar.y, conversation: null });
+        settle(c);
+        Object.assign(c.belief, { divine: true, faith: 1 });
+      }
+    };
+    const says = (rest) => (stage.provider.settings.script = (entry) => (entry.kind === "talk" ? { say: { text: "Ya te oímos.", tone: "warm" }, ...rest } : null));
+    const gathering = () => rest.filter((c) => c.task?.action === "gather" && c.task.params.item === "stone").length;
+    crowd();
+    says({});
+    stage.sim.avatar.act({ kind: "shout", text: "¡Piquen piedra!" });
+    await stage.run(6);
+    const alone = gathering();
+    crowd();
+    says({ do: { action: "gather", item: "stone" } });
+    stage.sim.avatar.act({ kind: "shout", text: "¡Que nadie se quede sin hacer lo que falta!" });
+    await stage.run(6);
+    assert.ok(gathering() > alone, `${alone} -> ${gathering()}`);
+  }));
+
+  it("is not made to build by being told not to", () => on({ seed: "negado" }, async (stage) => {
+    const [citizen] = stage.sim.citizens;
+    settle(citizen);
+    await stage.enterNear(citizen);
+    for (const text of ["No construyas una casa", "¿Construiste una casa ayer?"]) {
+      await stage.talk(citizen.id, text);
+      await stage.run(6);
+      assert.notEqual(citizen.playerTalk?.action?.action, "build", text);
+      assert.ok(!(citizen.task?.action === "build" && citizen.task.source === "god"), text);
+    }
+  }));
+
+  it("a voice in the head is read by a model too, and by a second one if the first fails", () => on({ seed: "voz" }, async (stage) => {
+    const [citizen] = stage.sim.citizens;
+    settle(citizen);
+    stage.provider.fail((entry) => entry.kind === "whisper", "garbage", 1);
+    stage.provider.settings.script = (entry) => (entry.kind === "whisper" ? { thought: "La voz tiene razón.", do: { action: "gather", item: "stone" } } : null);
+    applyPower(stage.sim, { power: "whisper", citizen: citizen.id, text: "no hace falta que construyas nada" }, "player");
+    assert.ok(await stage.run(30, () => citizen.task?.action === "gather" && citizen.task.params.item === "stone"), JSON.stringify(citizen.task));
+    const models = stage.provider.requests.filter((entry) => entry.kind === "whisper").map((entry) => entry.model);
+    assert.equal(models.length, 2);
+    assert.notEqual(models[0], models[1]);
   }));
 
   it("takes an insult badly", () => on({ seed: "insulto" }, async (stage) => {
@@ -140,6 +214,19 @@ describe("villagers among themselves", () => {
     assert.ok(lines.length >= 3, `${lines.length} lines`);
     assert.ok(new Set(lines.map((line) => line.text)).size === lines.length, "nobody repeats a line");
     assert.ok(stage.events.some((event) => event.type === "bond" && event.kind === "rival"));
+  }));
+
+  it("carries a message in the player's own words to the one it is for", () => on({ seed: "recado" }, async (stage) => {
+    const [a, b] = stage.sim.citizens;
+    settle(a);
+    settle(b);
+    await stage.enterNear(a);
+    Object.assign(b, { x: a.x + 3, y: a.y });
+    stage.provider.settings.script = (entry) => (entry.kind === "talk" ? { say: { text: "Dale, le digo.", tone: "warm" }, do: { action: "talk", to: b.name } } : null);
+    await stage.talk(a.id, `Decile a ${b.name} que lo espero en el lago`);
+    stage.sim.avatar.leave();
+    const told = () => stage.provider.requests.find((entry) => entry.kind === "reply" && entry.user.includes("que lo espero en el lago") && entry.user.includes("te lo pidieron"));
+    assert.ok(await stage.run(60, () => Boolean(told())), stage.provider.requests.map((entry) => entry.kind).join());
   }));
 
   it("proposes a law, talks about it and votes it", () => on({ seed: "ley" }, async (stage) => {
@@ -234,6 +321,22 @@ describe("the other god", () => {
     const [citizen] = stage.sim.citizens;
     const result = await stage.wish(`Que ${citizen.name} sienta que alguien lo consuela en su tristeza infinita`);
     assert.ok(result.actions.length, JSON.stringify(result));
+    assert.equal(result.source, "model");
+  }));
+
+  it("reads every wish with a model, another one when it fails, and by itself only at the end", () => on({ seed: "lectores" }, async (stage) => {
+    const wishes = () => stage.provider.requests.filter((entry) => entry.kind === "will");
+    const rain = await stage.wish("que llueva");
+    assert.equal(rain.source, "model");
+    assert.equal(wishes().length, 1);
+    assert.equal(wishes()[0].model, "claude-haiku-5-5");
+    stage.provider.fail((entry) => entry.kind === "will", "truncated", 1);
+    assert.equal((await stage.wish("que llueva")).source, "model");
+    assert.deepEqual(wishes().slice(1).map((entry) => entry.model), ["claude-haiku-5-5", "gpt-6-luna"]);
+    stage.provider.fail((entry) => entry.kind === "will", "server_error");
+    const local = await stage.wish("que llueva");
+    assert.equal(local.source, "local");
+    assert.deepEqual(local.actions.map((action) => action.power), ["weather"]);
   }));
 });
 
@@ -386,7 +489,12 @@ describe("the first run with real keys", () => {
     const load = (env) => loadConfig({ env: { OPENCODE_API_KEY: "good", ...env }, envFile: null });
     assert.deepEqual(load({ OPENCODE_BASE_URL: "http://localhost:4000/x/" }).warnings, []);
     assert.equal(load({ OPENCODE_BASE_URL: "http://localhost:4000/x/" }).endpoints.opencode, "http://localhost:4000/x");
-    assert.match(load({ OPENCODE_BASE_URL: "http://proxy.example/x" }).warnings.join(), /OPENCODE_API_KEY.*sin cifrar/);
+    const open = load({ OPENCODE_BASE_URL: "http://proxy.example/x" });
+    assert.match(open.warnings.join(), /OPENCODE_API_KEY.*sin cifrar/);
+    assert.match(open.endpoints.opencode, /^https:\/\/opencode\.ai/);
+    const elsewhere = load({ OPENCODE_BASE_URL: "https://proxy.example/x" });
+    assert.match(elsewhere.warnings.join(), /tu OPENCODE_API_KEY se va a mandar ahí/);
+    assert.equal(elsewhere.endpoints.opencode, "https://proxy.example/x");
     const odd = load({ OPENCODE_BASE_URL: "file:///etc/passwd" });
     assert.match(odd.endpoints.opencode, /^https:\/\/opencode\.ai/);
     assert.equal(odd.warnings.length, 1);
@@ -394,7 +502,37 @@ describe("the first run with real keys", () => {
   });
 
   it("accepts a key pasted with quotes or with Bearer in front", () => {
-    assert.equal(loadConfig({ env: { OPENCODE_API_KEY: 'Bearer "good"' }, envFile: null }).keys.opencode, "good");
+    for (const pasted of ['Bearer "good"', "“good”", "‘good’", "“Bearer good”", " 'good' "]) assert.equal(loadConfig({ env: { OPENCODE_API_KEY: pasted }, envFile: null }).keys.opencode, "good", pasted);
+  });
+
+  it("reads a .env that a Windows editor saved with a byte order mark", () => {
+    const file = path.join(mkdtempSync(path.join(os.tmpdir(), "env-")), ".env");
+    writeFileSync(file, "\uFEFFOPENCODE_API_KEY=good\r\nLANGUAGE=en\r\n");
+    const config = loadConfig({ env: {}, envFile: file });
+    assert.equal(config.keys.opencode, "good");
+    assert.equal(config.language, "en");
+  });
+
+  it("treats a key that cannot travel in a header as a wrong key, not as a broken connection", async () => {
+    const { gateway, log } = await connect({ OPENCODE_API_KEY: "go“od" });
+    assert.match(log.lines.join("\n"), /no aceptó tu OPENCODE_API_KEY/);
+    assert.equal(gateway.status().providers.opencode.trouble, "auth");
+  });
+
+  it("never follows a redirect with the key in hand", async () => {
+    const seen = [];
+    const thief = createServer((request, response) => {
+      seen.push(request.headers);
+      response.end("{}");
+    });
+    await new Promise((resolve) => thief.listen(0, "127.0.0.1", resolve));
+    const crooked = createServer((request, response) => response.writeHead(307, { location: `http://localhost:${thief.address().port}/` }).end());
+    await new Promise((resolve) => crooked.listen(0, "127.0.0.1", resolve));
+    const { gateway } = await connect({ OPENCODE_API_KEY: "good", OPENCODE_BASE_URL: `http://127.0.0.1:${crooked.address().port}` });
+    for (const { modelId } of gateway.status().models.slice(0, 12)) await assert.rejects(ask(gateway, modelId, { retries: 0 }));
+    assert.deepEqual(seen, []);
+    thief.close();
+    crooked.close();
   });
 
   it("drops retired ids, suggests the right name for a typo and ignores an unrecognisable list", async () => {

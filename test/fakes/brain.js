@@ -30,13 +30,13 @@ const LABELS = {
   es: {
     who: /^Sos (.+?), \d+/m, ambition: /^Lo que más querés: (.+)$/m, body: /^VOS: (.+?); ánimo: ([^.]+)\./m, doing: /Estás: ([^.]+)\./, village: /^PUEBLO: (\d+) personas\. (\d+) porciones/m, low: /ALCANZA PARA MENOS/, lacks: /Falta: ([^.]+?)(?:;|\.\s|\.$)/m,
     sites: /En obra: ([^.(]+?) \(/, proposals: /Se vota: («.+?»)/, danger: /^PELIGRO: /m, near: "GENTE CERCA O CONOCIDA:", memories: "RECUERDOS:", options: "LO QUE PODÉS HACER YA", history: "LO QUE YA HABLARON:", already: "YA LO DIJISTE O PENSASTE",
-    heard: /^TE DICE AHORA, (.+?): «([^»]*)»$/m, facing: /^Tenés enfrente a (.+?)\.$/m, partner: /^CON QUIÉN HABLÁS: (.+?) \((v\d+)\)\. (.*)$/m, about: /^DE QUÉ VA: (.+)$/m, close: /cerrala\.$/, whisper: /dentro de tu cabeza/, plan: /^¿Qué hacés ahora/m, asked: "<- lo que te pide", mine: "Vos", hungry: /hambre|muriendo/, tired: /agotad|cansancio|sueño/, dead: /: murió/, night: /\(noche\)/,
+    heard: /^TE DICE AHORA, (.+?): «([^»]*)»$/m, facing: /^Tenés enfrente a (.+?)\.$/m, partner: /^CON QUIÉN HABLÁS: (.+?) \((v\d+)\)\. (.*)$/m, about: /^DE QUÉ VA: (.+)$/m, close: /cerrala\.$/, whisper: /dentro de tu cabeza/, plan: /^¿Qué hacés ahora/m, mine: "Vos", hungry: /hambre|muriendo/, tired: /agotad|cansancio|sueño/, dead: /: murió/, night: /\(noche\)/,
     rival: /rivalidad|te cae mal/i, warm: /amistad|tu pareja|te cae bien/i,
   },
   en: {
     who: /^You are (.+?), \d+/m, ambition: /^What you want most: (.+)$/m, body: /^YOU: (.+?); mood: ([^.]+)\./m, doing: /Doing: ([^.]+)\./, village: /^VILLAGE: (\d+) people\. (\d+) portions/m, low: /LESS THAN A DAY/, lacks: /Lacking: ([^.]+?)(?:;|\.\s|\.$)/m,
     sites: /Being built: ([^.(]+?) \(/, proposals: /Up for vote: («.+?»)/, danger: /^DANGER: /m, near: "PEOPLE NEARBY OR KNOWN:", memories: "MEMORIES:", options: "WHAT YOU CAN DO RIGHT NOW", history: "WHAT YOU TWO SAID BEFORE:", already: "ALREADY SAID OR THOUGHT",
-    heard: /^THEY SAY NOW, (.+?): «([^»]*)»$/m, facing: /^In front of you is (.+?)\.$/m, partner: /^YOU ARE TALKING WITH: (.+?) \((v\d+)\)\. (.*)$/m, about: /^WHAT THIS IS ABOUT: (.+)$/m, close: /wrap it up\.$/, whisper: /inside your head/, plan: /^What do you do now/m, asked: "<- what they ask", mine: "You", hungry: /hungry|starving/, tired: /exhausted|tired|sleepy/, dead: /: died/, night: /\(night\)/,
+    heard: /^THEY SAY NOW, (.+?): «([^»]*)»$/m, facing: /^In front of you is (.+?)\.$/m, partner: /^YOU ARE TALKING WITH: (.+?) \((v\d+)\)\. (.*)$/m, about: /^WHAT THIS IS ABOUT: (.+)$/m, close: /wrap it up\.$/, whisper: /inside your head/, plan: /^What do you do now/m, mine: "You", hungry: /hungry|starving/, tired: /exhausted|tired|sleepy/, dead: /: died/, night: /\(night\)/,
     rival: /\brival|you dislike/i, warm: /\bfriend|your partner|you like/i,
   },
 };
@@ -57,8 +57,8 @@ export function readPrompt({ system, user }) {
   const find = (pattern, source = user, group = 1) => pattern.exec(source)?.[group]?.trim() ?? "";
   const options = section(L.options).map((line) => {
     const [, n, rest] = /^(\d+)\. (.*)$/.exec(line) ?? [];
-    const label = rest?.replace(L.asked, "").replace(/ \[.*\]\s*$/, "").replace(/, (a \d+ pasos?|\d+ steps? away)\s*$/, "").replace(/ \(.*?\)\s*$/, "").trim();
-    return { n: Number(n), label, asked: line.includes(L.asked) };
+    const label = rest?.replace(/ \[.*\]\s*$/, "").replace(/, (a \d+ pasos?|\d+ steps? away)\s*$/, "").replace(/ \(.*?\)\s*$/, "").trim();
+    return { n: Number(n), label };
   });
   const people = section(L.near).map((line) => {
     const [, name, id, rest] = /^- (.+?) \((v\d+)\): (.*)$/.exec(line) ?? [];
@@ -145,6 +145,30 @@ const OFFERS = /\bte (doy|traigo|regalo|ayudo|pago|consigo|cuido)\b|a cambio|tra
 const EAT = /\b(com[eé]|comer|comas|com[eé]te|cen[aá]|eat|food|hambre|hungry)\b/i;
 const GIVING = /^(tom[aá]|esto es para vos|te traje|here,? (take|this)|i brought you)/i;
 
+const ORDERS = [
+  [/le[nñ]a|madera|\bwood\b|tal[aá]r?\b/i, /talar madera|chop wood/i, { action: "gather", item: "wood" }, ["talar madera", "chop wood"]],
+  [/piedra|\bstone\b/i, /piedra|stone/i, { action: "gather", item: "stone" }, ["picar piedra", "quarry stone"]],
+  [/\b(pesc[aá]|fish)\b/i, /pesc|fish/i, { action: "gather", item: "fish" }, ["pescar", "go fishing"]],
+  [/iglesia|church/i, /iglesia|church/i, { action: "build", kind: "church" }, ["construir una iglesia", "build a church"]],
+  [/taberna|tavern/i, /taberna|tavern/i, { action: "build", kind: "tavern" }, ["construir una taberna", "build a tavern"]],
+  [/\bcasa\b|\bhouse\b/i, /construir.*casa|build.*house/i, { action: "build", kind: "house" }, ["construir una casa", "build a house"]],
+  [/castillo|castle/i, /castillo|castle/i, { action: "build", kind: "castle" }, ["construir un castillo", "build a castle"]],
+  [/\b(rez[aá]|pray)\b/i, /rezar|pray/i, { action: "pray" }, ["rezar", "pray"]],
+  [/\b(dorm[ií]|sleep)\b/i, /dormir|sleep/i, { action: "sleep" }, ["dormir", "sleep"]],
+];
+const COMMANDS = /\b(junt|tal[aá]|tra[eé]|pic[aá]|pesc|constru|hac[eé]|levant|rez|dorm|and[aá]|chop|gather|build|bring|get|fish|pray|sleep|cut|make|raise)/i;
+const DENIES = /(^|[^\p{L}])(no|nunca|don't|never|sin)\s/iu;
+const RETELLS = /\b(constru|junt|hic|tal)(iste|aste)\b|\bdid you\b|\b(ayer|yesterday)\b/i;
+
+function understand(scene) {
+  const { heard, options, language } = scene;
+  if (!COMMANDS.test(heard) || DENIES.test(heard) || RETELLS.test(heard)) return null;
+  const found = ORDERS.find(([pattern]) => pattern.test(heard));
+  if (!found) return null;
+  const option = options.find((entry) => found[1].test(entry.label));
+  return { do: option ? { n: option.n } : found[2], label: option?.label ?? found[3][language === "es" ? 0 : 1] };
+}
+
 function askedMemory(scene) {
   const old = scene.memories.filter((memory) => /«/.test(memory.text) && /^(?!Le respond|I answered|Hablé con|I talked)/.test(memory.text) && memory.day < scene.day);
   const spoken = scene.history.filter((turn) => !turn.mine && turn.day);
@@ -157,7 +181,7 @@ function askedMemory(scene) {
 function talk(scene, voice, rng, family) {
   const { write } = writer(scene, rng);
   const { language, heard } = scene;
-  const asked = scene.options.find((option) => option.asked);
+  const asked = understand(scene);
   const giant = /gigante|giant/.test(scene.speaker);
   const divine = giant || /dios|god|luz|light|voz|voice/.test(scene.speaker);
   const met = scene.history.length > 0;
@@ -177,13 +201,13 @@ function talk(scene, voice, rng, family) {
     return memory ? say("memory", "warm", { feel: { player: 0.08 } }, { recuerdo: memory.replace(/[.…]+$/, "").slice(0, 110) }) : say("forgot", "neutral");
   }
   const eat = scene.options.find((option) => /^(comer|eat)$/i.test(option.label));
-  if (eat && EAT.test(heard) && (scene.hungry || asked === eat) && !OFFERS.test(heard)) return say("hungry", "warm", { do: { n: eat.n }, feel: { player: 0.05 }, thought: thought("eat") });
+  if (eat && EAT.test(heard) && (scene.hungry || COMMANDS.test(heard)) && !OFFERS.test(heard)) return say("hungry", "warm", { do: { n: eat.n }, feel: { player: 0.05 }, thought: thought("eat") });
   if (asked) {
     const opcion = asDeed(asked.label, language);
     const haggled = scene.history.some((turn) => turn.mine && /\?/.test(turn.text)) && scene.history.length > 1;
     const promised = OFFERS.test(heard);
     const verdict = divine || promised || (haggled && /^(dale|bueno|trato|ok|sí|si\b|yes|fine|sure|hecho)/i.test(heard)) ? (promised ? "deal" : "accept") : LEANING[family];
-    if (verdict === "accept" || verdict === "deal") return say(verdict, divine && !promised ? "neutral" : "warm", { do: { n: asked.n }, feel: { player: 0.06 }, thought: thought(giant ? "awe" : "said"), remember: language === "es" ? `Quedamos en que yo iba a ${opcion}` : `We agreed that I would ${opcion}` }, { opcion });
+    if (verdict === "accept" || verdict === "deal") return say(verdict, divine && !promised ? "neutral" : "warm", { do: asked.do, feel: { player: 0.06 }, thought: thought(giant ? "awe" : "said"), remember: language === "es" ? `Quedamos en que yo iba a ${opcion}` : `We agreed that I would ${opcion}` }, { opcion });
     if (scene.tired && verdict === "bargain") return say("refuse", "neutral", { thought: thought("sleep") }, { opcion });
     return say(verdict, verdict === "bargain" ? "playful" : "cold", { thought: thought("said") }, { opcion });
   }
@@ -282,10 +306,10 @@ function plan(scene, voice, rng) {
 function whisper(scene, voice, rng) {
   const { write } = writer(scene, rng);
   const { language } = scene;
-  const asked = scene.options.find((option) => option.asked);
+  const asked = understand(scene);
   return {
     thought: write(voice.god) ?? write(THOUGHTS[language].awe),
-    ...(asked ? { do: { n: asked.n } } : {}),
+    ...(asked ? { do: asked.do } : {}),
     feel: { player: 0.05 },
     opinion: language === "es" ? "Me habla sin boca, y le entiendo igual." : "It speaks to me without a mouth, and I still understand.",
   };
@@ -346,20 +370,31 @@ function will({ system, user }) {
   } catch {
     wish = "";
   }
-  const people = [...user.matchAll(/(v\d+)=([^(;]+?) \(/g)].map(([, id, name]) => ({ id, name: fold(name) }));
+  const people = [...user.matchAll(/(v\d+)=([^(;,]+?)(?: \(|, \d)/g)].map(([, id, name]) => ({ id, name: fold(name) }));
   const named = people.filter((person) => wish.includes(person.name.split(" ")[0]));
+  const waiting = [...(/^Waiting wishes: (.*)$/m.exec(user)?.[1] ?? "").matchAll(/(\d+)="/g)].map(([, id]) => Number(id));
+  const reply = (kind, note, rest = {}) => ({ meaning: wish.slice(0, 60), kind, actions: [], ...rest, note });
+  if (/^Waiting for his answer/m.test(user) && /^(ponele que si|bueno, hacelo|go on then)/.test(wish)) return reply("confirm", es ? "Ahí va." : "There it goes.");
+  if (/^Waiting for his answer/m.test(user) && /^(mejor no|ni loco|rather not)/.test(wish)) return reply("decline", es ? "No toco nada." : "I touch nothing.");
+  if (/\?/.test(wish) && !/^\W*(me|podes|can you)/.test(wish)) return reply("question", es ? `Viven ${/^Alive \((\d+)\)/m.exec(user)?.[1] ?? "?"} personas.` : "I am looking at them right now.");
+  if (/cancel|olvidate/.test(wish) && waiting.length) return reply("cancel", es ? "Olvidado." : "Forgotten.", { cancel: waiting });
+  if (/deshac|take that back|undo/.test(wish)) return reply("undo", es ? "Dado vuelta." : "Taken back.");
+  if (/^que nadie|no quiero|no dejes|do not let|don't let/.test(wish)) return reply("plea", es ? "Lo cuido." : "I will watch over it.", { actions: [{ power: "heal", citizen: named[0]?.id ?? "all" }] });
+  if (/desaparezca|disappear/.test(wish) && named.length) return reply("order", "", { actions: [{ power: "kill", citizen: named[0].id }], ask: es ? "¿Querés que lo mate?" : "Do you want me to kill them?" });
   const actions = [];
+  if (/^(mata|kill)/.test(wish) && named.length) actions.push({ power: "kill", citizen: named[0].id });
   if (/triste|consol|alegr|sad|cheer|comfort/.test(wish)) actions.push({ power: "need", citizen: named[0]?.id ?? "all", need: "mood", amount: 0.5 });
   if (/hambre|comida|banquete|hungry|food|feast/.test(wish)) actions.push({ power: "stock", item: "meal", amount: 20 });
-  if (/lluvia|llover|rain/.test(wish)) actions.push({ power: "weather", weather: "rain", hours: 6 });
+  if (/lluvia|llover|llueva|rain/.test(wish)) actions.push({ power: "weather", weather: "rain", hours: 6 });
   if (/amig|reconcil|perdon|friend|forgive/.test(wish) && named.length > 1) actions.push({ power: "bond", a: named[0].id, b: named[1].id, amount: 0.6 });
   if (/señal|sign|omen|sepan/.test(wish)) actions.push({ power: "omen", text: es ? "El cielo se abrió un momento y volvió a cerrarse." : "The sky opened for a moment and closed again." });
-  return { actions, note: actions.length ? (es ? "Hecho, sin hacer ruido." : "Done, without a sound.") : es ? "No encuentro cómo hacer eso. Pedime comida, lluvia, fieras o que toque un corazón." : "I can't find a way to do that. Ask for food, rain, beasts or a change of heart." };
+  if (/^(cuando|cada vez|when)/.test(wish)) return reply("later", es ? "Lo dejo anotado." : "Noted.", { later: [{ when: { kind: /lobo|wolf/.test(wish) ? "beast" : "night" }, every: /cada/.test(wish), condition: es ? "cuando toque" : "when it is time", order: wish.slice(0, 60), actions: /lobo|wolf/.test(wish) ? [{ power: "destroy", target: "$who" }] : actions }] });
+  return actions.length ? reply("order", es ? "Hecho, sin hacer ruido." : "Done, without a sound.", { actions }) : reply("remark", es ? "No encuentro cómo hacer eso. Pedime comida, lluvia, fieras o que toque un corazón." : "I can't find a way to do that. Ask for food, rain, beasts or a change of heart.");
 }
 
 export function think({ model, system, user, seed = "" }) {
   const rng = dice(`${seed}|${model}|${hash(system)}|${hash(user)}`);
-  if (/^You turn the wish/.test(system)) return { kind: "will", language: /in English/.test(system) ? "en" : "es", answer: will({ system, user }) };
+  if (/^You are the reader of a village game/.test(system)) return { kind: "will", language: /in English/.test(system) ? "en" : "es", answer: will({ system, user }) };
   if (/^You are .+, a god in/.test(system)) {
     const chat = /^Other god: "/m.test(user);
     return { kind: chat ? "converse" : "god", language: godScene(system).language, answer: chat ? converse({ system, user }, rng) : ponder({ system, user }, rng) };

@@ -1,9 +1,12 @@
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { inspect } from "node:util";
 import { loadConfig } from "../src/config.js";
-import { MODELS, buildRoster, modelById } from "../src/mind/catalog.js";
+import { MODELS, buildRoster, chooseReader, modelById } from "../src/mind/catalog.js";
 import { createBudget } from "../src/mind/Budget.js";
 import { createGateway, parseRetryAfter } from "../src/mind/Gateway.js";
 import { createMind } from "../src/mind/Mind.js";
@@ -40,6 +43,42 @@ describe("config", () => {
   });
 });
 
+describe("a .env written by hand", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "env-"));
+  after(() => rmSync(folder, { recursive: true, force: true }));
+
+  it("reads a key after a byte order mark and inside curly quotes", () => {
+    const envFile = path.join(folder, ".env");
+    writeFileSync(envFile, "\uFEFFOPENCODE_API_KEY=sk-first\r\nAI_GATEWAY_API_KEY=“vck-second”\r\n");
+    const { keys, mock } = loadConfig({ env: {}, envFile });
+    assert.deepEqual([keys.opencode, keys.vercel, mock], ["sk-first", "vck-second", false]);
+  });
+
+  it("never sends a key in the clear to another machine", () => {
+    const far = live({ OPENCODE_BASE_URL: "http://192.0.2.10/go" });
+    assert.equal(far.endpoints.opencode, "https://opencode.ai/inference/go");
+    assert.match(far.warnings.join(" "), /OPENCODE_BASE_URL.*sin cifrar/);
+    assert.equal(live({ OPENCODE_BASE_URL: "http://127.0.0.1:9/go" }).endpoints.opencode, "http://127.0.0.1:9/go");
+    assert.equal(live({ OPENCODE_BASE_URL: "https://proxy.test/go" }).endpoints.opencode, "https://proxy.test/go");
+  });
+});
+
+describe("the cap in .env", () => {
+  it("can be removed in several words, and zero still means zero", () => {
+    const capOf = (value) => config({ BUDGET_USD_PER_HOUR: value }).budgetUsdPerHour;
+    for (const word of ["off", "OFF", "none", "unlimited", "ilimitado", "sin limite", "Sin límite", "sin li\u0301mite", "sin tope", "no limit", "infinito"]) assert.equal(capOf(word), Infinity, word);
+    assert.equal(capOf(""), 0.6);
+    assert.equal(capOf("0"), 0);
+    assert.equal(capOf("2.5"), 2.5);
+    assert.equal(capOf("1,5"), 1.5);
+    for (const wrong of ["-1", "1001", "mucho", "Infinity", "NaN"]) {
+      const odd = config({ BUDGET_USD_PER_HOUR: wrong });
+      assert.equal(odd.budgetUsdPerHour, 0.6);
+      assert.match(odd.warnings.join(" "), /BUDGET_USD_PER_HOUR.*off/);
+    }
+  });
+});
+
 describe("roster", () => {
   it("contains no retired ids", () => {
     const retired = ["glm-5.1", "glm-5.2", "kimi-k2.7-code", "kimi-k2.6", "deepseek-v4-flash", "minimax-m2.5", "minimax-m2.7", "qwen3.7-max", "qwen3.6-plus", "mimo-v2.5", "mimo-v2.5-pro"];
@@ -69,6 +108,23 @@ describe("roster", () => {
     assert.match(chosen.warnings.join(" "), /nope/);
     const without = buildRoster(live(), { missing: new Set(["opencode:gpt-6-luna"]) }).citizens;
     assert.ok(without.every((citizen) => citizen.modelId !== "opencode:gpt-6-luna"));
+  });
+
+  it("reads what the player types with a fast model from whatever the keys allow, and then with a different one", () => {
+    const readers = (env) => {
+      const settings = env.OPENCODE_API_KEY ? live(env) : config(env);
+      const { godModel } = buildRoster(settings);
+      const open = MODELS.filter((model) => settings.providers.includes(model.provider) && (!settings.models?.length || settings.models.some((name) => model.id === name || model.remoteId === name)));
+      const gateway = { assignable: () => open, canThink: () => ({ ok: true }) };
+      return [godModel, chooseReader(gateway, godModel, { after: godModel })];
+    };
+    assert.deepEqual(readers({ OPENCODE_API_KEY: "k" }), ["opencode:claude-haiku-5-5", "opencode:gpt-6-luna"]);
+    assert.deepEqual(readers({ AI_GATEWAY_API_KEY: "k" }), ["vercel:zai/glm-5.3-flash", "vercel:deepseek/deepseek-v4.1-flash"]);
+    const both = readers({ OPENCODE_API_KEY: "k", AI_GATEWAY_API_KEY: "k" });
+    assert.notEqual(modelById(both[0]).provider, modelById(both[1]).provider);
+    assert.notEqual(modelById(both[0]).family, modelById(both[1]).family);
+    assert.equal(readers({ OPENCODE_API_KEY: "k", GOD_MODEL: "gpt-6-luna" })[0], "opencode:gpt-6-luna");
+    assert.equal(buildRoster(config({})).godModel, "mock:folk");
   });
 });
 
@@ -170,6 +226,7 @@ describe("budget", () => {
     assert.deepEqual(allowed(), ["talk", "whisper"]);
     spend(0.09);
     assert.deepEqual(allowed(), ["talk"]);
+    for (const purpose of ["will", "converse"]) assert.equal(budget.check({ purpose, expected: 0.01, worst: 0.01 }).ok, true, purpose);
     spend(0.03);
     assert.deepEqual(allowed(), []);
   });
@@ -407,6 +464,50 @@ describe("gateway", () => {
     assert.equal(gateway.status().inFlight, 0);
   });
 
+  it("lends chatter a cheaper mind as its purse empties, and never touches plans or the player", () => {
+    const budget = createBudget({ usdPerHour: 0.6, now: () => 0 });
+    const gateway = gatewayFor({ BUDGET_USD_PER_HOUR: "0.6" }, { budget });
+    const dear = "opencode:gemini-4-argon";
+    const size = { chars: 5200, maxTokens: 220 };
+    const cost = (id) => gateway.estimate(id, size).expected;
+    assert.equal(budget.priceCeiling("talk"), Infinity);
+    for (let i = 0; i < 40; i++) {
+      const pass = budget.admit({ purpose: "reply", expected: 0.002, worst: 0.002 });
+      if (pass.ok) budget.settle(pass.id, 0.002);
+    }
+    assert.ok(budget.priceCeiling("reply") < cost(dear));
+    const lent = Array.from({ length: 12 }, (_, turn) => gateway.everydayModel(dear, "reply", size, turn));
+    assert.ok(lent.every((id) => cost(id) < cost(dear) / 3));
+    assert.equal(gateway.everydayModel(dear, "talk", size, 0), dear);
+    for (const id of lent) assert.equal(gateway.everydayModel(id, "reply", size, 0), id);
+  });
+
+  it("without a cap everyone keeps their own model, and the provider's own limits still rule", async () => {
+    const gateway = gatewayFor({ BUDGET_USD_PER_HOUR: "off" }, { now: () => 0 });
+    const size = { chars: 5200, maxTokens: 220 };
+    for (const { id } of gateway.assignable()) {
+      assert.equal(gateway.everydayModel(id, "reply", size, 3), id);
+      assert.equal(gateway.pickModel(id, "plan", size), id);
+    }
+    assert.equal(JSON.parse(JSON.stringify(gateway.status())).budget.unlimited, true);
+    behave = (request, response) => send(response, 429, { error: { message: "Monthly usage limit reached" } }, { "retry-after": "600" });
+    await assert.rejects(ask(gateway, "opencode:gpt-6-luna"), { kind: "rate_limit" });
+    assert.equal(gateway.canThink("opencode:grok-4.7", "plan").ok, false);
+    assert.equal(gateway.status().providers.opencode.state, "paused");
+  });
+
+  it("does not follow a redirect with the key, and calls a broken key a bad key", async () => {
+    behave = (request, response) => (request.url.startsWith("/go") ? send(response, 307, {}, { location: `${base}/elsewhere` }) : send(response, 200, answers.messages("hola")));
+    const gateway = gatewayFor();
+    await assert.rejects(ask(gateway, "opencode:claude-haiku-5-5", { retries: 0 }), { kind: "network" });
+    assert.ok(requests.every((request) => request.url.startsWith("/go")));
+    requests.length = 0;
+    const odd = gatewayFor({ OPENCODE_API_KEY: "sk-ñandú" });
+    await assert.rejects(ask(odd, "opencode:gpt-6-luna"), { kind: "auth" });
+    assert.equal(requests.length, 0);
+    assert.match(odd.status().message, /OPENCODE_API_KEY/);
+  });
+
   it("refuses to start a call the budget cannot cover", async () => {
     const gateway = gatewayFor({ BUDGET_USD_PER_HOUR: "0.001" });
     await assert.rejects(ask(gateway, "opencode:grok-4.7", { purpose: "talk" }), { kind: "budget" });
@@ -502,11 +603,7 @@ describe("mind", () => {
   });
 
   it("does what it promised the player after answering", async () => {
-    const gateway = scriptedGateway(({ purpose, user }) => {
-      if (purpose !== "talk") return {};
-      const line = user.split("\n").find((entry) => entry.includes("<- lo que te pide"));
-      return { say: { text: "Dale, voy." }, do: { n: Number.parseInt(line, 10) } };
-    });
+    const gateway = scriptedGateway(({ purpose }) => (purpose === "talk" ? { say: { text: "Dale, voy." }, do: { action: "gather", item: "wood" } } : {}));
     const { sim, run } = await wakeVillage(gateway);
     sim.playerSay("v1", "juntá madera");
     await run(12);
@@ -526,6 +623,23 @@ describe("mind", () => {
     assert.equal(answersTo("v3").length, 1);
     assert.ok(answersTo("v3")[0].text.length > 3);
     assert.equal(sim.citizen("v3").busy, false);
+  });
+
+  it("tells the page when the last thing said came from a borrowed model, and does not save it", async () => {
+    const gateway = scriptedGateway(() => ({ say: { text: "Acá andamos.", tone: "warm" } }));
+    let borrow = true;
+    gateway.pickModel = (id) => (borrow ? "opencode:glm-5.3-flash" : id);
+    const { sim, run } = await wakeVillage(gateway);
+    const [citizen] = sim.citizens;
+    sim.playerSay(citizen.id, "Hola, ¿cómo estás?");
+    await run(3);
+    const seen = () => sim.snapshot().citizens.find((c) => c.id === citizen.id).lentMind;
+    assert.match(seen(), /GLM/);
+    assert.ok(!JSON.stringify(sim.serialize()).includes("lentMind"));
+    borrow = false;
+    sim.playerSay(citizen.id, "¿Y tu familia?");
+    await run(3);
+    assert.equal(seen(), null);
   });
 
   it("drops an unfinished plan when the player speaks", async () => {
@@ -606,6 +720,89 @@ describe("offline mind", () => {
 
   it("refuses divine calls it cannot improvise so callers use their own fallback", async () => {
     await assert.rejects(createMockGateway({}).chat({ purpose: "will", system: "", user: "" }));
+  });
+});
+
+describe("a cap that changes", () => {
+  const HOUR = 3_600_000;
+  const pay = (budget, purpose, usd) => {
+    const pass = budget.admit({ purpose, expected: usd, worst: usd });
+    if (pass.ok) budget.settle(pass.id, usd);
+    return pass.ok;
+  };
+  const drain = (budget, purpose, usd = 0.002) => {
+    let paid = 0;
+    while (paid < 5000 && pay(budget, purpose, usd)) paid++;
+    return paid;
+  };
+
+  it("without a cap lets everything through, stays finite and speaks clean JSON", () => {
+    let t = 0;
+    const budget = createBudget({ usdPerHour: Infinity, now: () => t });
+    for (; t < 2 * HOUR; t += 60_000) for (const purpose of ["talk", "reply", "plan"]) assert.equal(pay(budget, purpose, 0.05), true);
+    assert.equal(budget.priceCeiling("reply"), Infinity);
+    assert.equal(budget.canEverAfford({ purpose: "plan", worst: 9 }), true);
+    const status = budget.status();
+    assert.deepEqual([status.unlimited, status.capUsdPerHour, status.remainingUsd, status.source], [true, null, null, "env"]);
+    assert.ok(Math.abs(status.spentLastHour - 9) < 0.2, String(status.spentLastHour));
+    assert.ok(Math.abs(status.usdPerHourNow - 9) < 2, String(status.usdPerHourNow));
+    assert.ok(Object.values(JSON.parse(JSON.stringify(status))).every((value) => value === null || typeof value !== "number" || Number.isFinite(value)));
+    assert.equal(createBudget({ usdPerHour: 0, now: () => 0 }).check({ purpose: "talk", worst: 0.001 }).ok, false);
+  });
+
+  it("is felt at once when it goes up, and leaves room when it comes down", () => {
+    let t = 0;
+    const budget = createBudget({ usdPerHour: 0.6, now: () => t });
+    drain(budget, "reply");
+    drain(budget, "plan");
+    assert.equal(budget.check({ purpose: "reply", expected: 0.002, worst: 0.002 }).ok, false);
+    budget.choose(2);
+    t += 1000;
+    assert.ok(drain(budget, "reply") >= 30);
+    assert.ok(drain(budget, "plan") >= 60);
+    budget.choose(Infinity);
+    assert.equal(drain(budget, "plan", 0.01), 5000);
+    const open = budget.admit({ purpose: "plan", expected: 0.02, worst: 0.05 });
+    budget.choose(0.6);
+    budget.settle(open.id, 0.03);
+    const { remainingUsd } = budget.status();
+    assert.ok(remainingUsd > 0.5 && remainingUsd <= 0.6, String(remainingUsd));
+    for (const purpose of ["talk", "reply", "plan"]) assert.equal(budget.check({ purpose, expected: 0.002, worst: 0.01 }).ok, true, purpose);
+    let spent = 0.03;
+    for (const end = t + HOUR - 60_000; t < end; t += 5000) for (const purpose of ["reply", "plan", "talk"]) while (pay(budget, purpose, 0.004)) spent += 0.004;
+    assert.ok(spent <= 0.6 + 1e-9, String(spent));
+    budget.choose(0);
+    assert.equal(budget.check({ purpose: "talk", expected: 0.002, worst: 0.002 }).ok, false);
+    budget.choose(1);
+    assert.equal(budget.check({ purpose: "talk", expected: 0.002, worst: 0.002 }).ok, true);
+    for (const wrong of [-1, 1001, NaN, "2", undefined]) assert.throws(() => budget.choose(wrong), RangeError);
+  });
+
+  it("survives a restart, wins over .env, and can go back to it", () => {
+    const wake = (usdPerHour, saved) => {
+      const budget = createBudget({ usdPerHour, now: () => 5000 });
+      budget.hydrate(saved && JSON.parse(JSON.stringify(saved)));
+      return budget;
+    };
+    const first = wake(0.6);
+    pay(first, "talk", 0.4);
+    first.choose(Infinity);
+    const second = wake(0.6, first.serialize());
+    assert.deepEqual([second.status().unlimited, second.status().source, second.status().envUsdPerHour], [true, "game", 0.6]);
+    assert.equal(second.status().totalUsd, 0.4);
+    second.choose(4);
+    second.hydrate(first.serialize());
+    assert.equal(second.status().capUsdPerHour, 4);
+    const third = wake(1, second.serialize());
+    assert.deepEqual([third.status().capUsdPerHour, third.status().source], [4, "game"]);
+    third.choose(null);
+    assert.deepEqual([third.status().capUsdPerHour, third.status().source], [1, "env"]);
+    assert.equal(wake(2, third.serialize()).status().capUsdPerHour, 2);
+    const loose = wake(Infinity);
+    pay(loose, "talk", 5);
+    assert.equal(wake(0.6, loose.serialize()).check({ purpose: "talk", worst: 0.01 }).ok, true);
+    assert.equal(wake(0.6, { ledger: [{ t: 1, usd: 0.1 }], total: 3 }).status().capUsdPerHour, 0.6);
+    for (const chosen of [-3, "2", {}, 1e9]) assert.equal(wake(0.6, { chosen }).status().capUsdPerHour, 0.6);
   });
 });
 

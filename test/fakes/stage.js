@@ -78,7 +78,7 @@ export async function openStage({ env = {}, language = "es", seed = "ensayo", pe
   const wire = createWire(clock, latency ?? (() => 900 + roll.next() * 3200));
   const gateway = createGateway(config, { now: clock.now, sleep: (ms) => clock.sleep(ms), timers: clock, random: roll.next, fetch: wire.request, log, autoStart: false, sessionId: "rehearsal" });
   if (gateway.start) await gateway.start();
-  const budget = createBudget({ usdPerHour: Number(budgetUsd), now: clock.now });
+  const budget = createBudget({ usdPerHour: config.budgetUsdPerHour, now: clock.now });
   const { citizens: roster, godModel, warnings } = buildRoster(config, { missing: gateway.missing?.() });
   const mind = createMind({ gateway, budget, language, now: clock.now });
   const sim = createSim({ seed, roster, mind, language });

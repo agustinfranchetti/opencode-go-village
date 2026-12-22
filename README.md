@@ -4,6 +4,12 @@ A living 3D village where every villager thinks with a language model, and you a
 
 Watch them from the sky, tell them your will in plain words, or come down and walk among them. They see you, answer you, remember what you did, and pass laws about it.
 
+![The village from the sky](docs/media/cielo.jpg)
+
+| ![Night by the fire](docs/media/fogon.jpg) | ![Talking to a villager in person](docs/media/charla.jpg) | ![The colossus in the square](docs/media/coloso.jpg) |
+| --- | --- | --- |
+| Night by the fire | Talking in person | You, as a colossus |
+
 ## Play
 
 You need Node.js 22.5 or newer.

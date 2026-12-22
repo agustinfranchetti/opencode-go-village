@@ -6,14 +6,18 @@ import { createSociety } from "./society/Society.js";
 import { createWildlife } from "./society/Wildlife.js";
 import { createAvatar } from "./Avatar.js";
 import { witness } from "./belief.js";
+import { museOn } from "./musing.js";
 import { adoptTrait, createCitizen, hydrateCitizen, publicCitizen, remember, serializeCitizen, stir, tickCitizen, updateNeeds } from "./Citizen.js";
 import { adoptStrayBuildings, assignHomes, completeBuilding, doneOf, foundVillage, shareHome } from "./Construction.js";
 import { createEconomy } from "./economy.js";
+import { createFate } from "./fate/Fate.js";
+import { roomFor } from "./fate/family.js";
+import { feelingsNow } from "./feelings.js";
+import { arcText } from "./lore.js";
 import { chooseInstinct, emergency } from "./instinct.js";
 import { clamp, distance, faceToward, regainFooting, separate } from "./movement.js";
 import { contextFor, optionsFor } from "./perception.js";
-import { thoughtLine } from "./phrases.js";
-import { answerPlayer, playerSay, updatePlayerTalk } from "./playertalk.js";
+import { answerPlayer, attend, playerSay, updatePlayerTalk } from "./playertalk.js";
 import { canConverse, cleanSpeech, hearAloud, leaveConversation, openConversation, takeTurn, toneOf, updateConversations, TALK_RANGE } from "./social.js";
 import { createStock } from "./Stock.js";
 import { advanceTask, cancelTask, startTask, wake } from "./tasks.js";
@@ -25,6 +29,9 @@ const START_HOUR = 7;
 const SAVE_VERSION = 2;
 const COMPANY_RANGE = 4;
 const BEAUTY_RANGE = 7;
+const SPARED_HEALTH = 0.08;
+const IMPACT_DRAINS = 6;
+const THINKING_AGE = 6;
 const FALLBACK_ROSTER = Array.from({ length: 8 }, (_, n) => ({ id: `v${n + 1}`, modelId: null, modelName: null }));
 
 export function createSim({ seed = 1, roster, mind = null, language, saved = null } = {}) {
@@ -33,6 +40,7 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
   const dirty = { citizens: new Set(), removed: new Set(), stock: -1, fish: -1, society: -1, climate: "", sim: "", graves: false };
   let owed = 0;
   let slowClock = 0;
+  let heldDrains = 0;
 
   const sim = {
     seed: saved?.seed ?? seed,
@@ -47,6 +55,7 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     celebrateUntil: 0,
     citizens: [],
     graves: [],
+    chronicle: saved?.chronicle ?? [],
     conversations: new Map(),
     claims: new Map(),
     settled: new Set(saved?.settled ?? []),
@@ -74,7 +83,9 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     },
     emit(type, fields = {}) {
       const event = { type, t: sim.time, day: sim.day, hour: Math.round(sim.hour * 100) / 100, ...fields };
+      if (type === "power" && fields.ok && fields.power === "meteor") heldDrains = IMPACT_DRAINS;
       for (const fn of [...listeners]) fn(event);
+      sim.fate?.notice(event);
       return event;
     },
     nextId: (kind) => ++sim.serial[kind],
@@ -95,12 +106,14 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     completeBuilding: (building, by) => completeBuilding(sim, building, by),
     witness: (x, y, options) => witness(sim, x, y, options),
     playerSay: (id, text) => playerSay(sim, id, text),
-    mindFor: (c) => (sim.mind && sim.mind.canThink?.(c) !== false ? sim.mind : null),
+    attend: (id) => attend(sim, id),
+    mindFor: (c) => (sim.mind && !c.cradle && c.age >= THINKING_AGE && sim.mind.canThink?.(c) !== false ? sim.mind : null),
     rouse,
     hurt,
     kill,
     revive,
     addCitizen,
+    welcomeNewcomer,
     removeCitizen,
     say,
     step,
@@ -120,6 +133,7 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
   sim.wildlife = createWildlife(sim);
   sim.economy = createEconomy(sim);
   sim.avatar = createAvatar(sim);
+  sim.fate = createFate(sim);
   if (saved) wakeVillage();
   else {
     foundVillage(sim, people);
@@ -137,11 +151,12 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     sim.speed = saved.speed ?? 1;
     sim.citizens = saved.citizens.map((entry) => hydrateCitizen(sim, entry));
     sim.avatar.hydrate(saved.avatar);
+    sim.fate.hydrate(saved.fate);
     sim.rng.restore(saved.rng);
     saved.citizens.forEach((entry, n) => {
       const c = sim.citizens[n];
       if (c.inside) wake(sim, c);
-      c.sleeping = false;
+      c.sleeping = Boolean(c.cradle);
       if (c.alive && entry.resume) startTask(sim, c, { action: entry.resume.action, params: { ...entry.resume.params } }, entry.resume.source);
     });
   }
@@ -168,7 +183,8 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
       sim.society.update(slowClock);
       hasWorkshop = doneOf(sim, "workshop").length > 0;
       adoptStrayBuildings(sim);
-      if (sim.society.newcomerDue?.()) welcomeNewcomer();
+      if (sim.living().length < roomFor(sim) && sim.society.newcomerDue?.()) welcomeNewcomer();
+      if (sim.living().length) sim.fate.update(slowClock);
       slowClock = 0;
     }
     sim.avatar.update(dt);
@@ -179,6 +195,7 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
 
   function live(c, dt) {
     c.moving = false;
+    if (c.cradle) return;
     if (c.saying && sim.time >= c.saying.until) c.saying = null;
     c.slowClock += dt;
     if (c.slowClock >= SLOW_STEP) {
@@ -194,7 +211,7 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
       if (c.path) c.path = null;
       return;
     }
-    if (c.reaction && !c.conversation) {
+    if (c.reaction && !c.conversation && c.task?.kind !== "douse") {
       sim.avatar.react(c, dt);
       if (c.reaction && !c.reaction.passive) return;
     }
@@ -232,7 +249,7 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     }
     if (c.task?.source !== "god") {
       const urgent = emergency(sim, c);
-      const heeds = urgent && (c.conversation?.with !== "player" || ["flee", "defend"].includes(urgent.action));
+      const heeds = urgent && (c.conversation?.with !== "player" || ["flee", "defend", "douse"].includes(urgent.action));
       if (heeds) {
         leaveConversation(sim, c);
         if (c.reaction && c.reaction.kind !== "flee") c.reaction = null;
@@ -245,17 +262,18 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
   function muse(c) {
     if (sim.time < c.nextThoughtAt) return;
     c.nextThoughtAt = sim.time + sim.rng.range(90, 240);
-    if (sim.mindFor(c) || c.sleeping) return;
-    const lowest = Object.entries(c.needs).sort((a, b) => a[1] - b[1])[0];
-    const key = lowest[1] < 0.4 ? lowest[0] : sim.isNight ? "night" : sim.climate.season === "winter" && sim.rng.chance(0.5) ? "winter" : "good";
-    c.thought = thoughtLine(sim.rng, sim.language, key);
+    if (sim.mindFor(c) || c.sleeping || c.cradle) return;
+    const thought = museOn(sim, c);
+    if (!thought) return;
+    c.thought = thought;
     sim.emit("thought", { from: c.id, fromName: c.name, text: c.thought });
   }
 
-  const causeOf = (c) => (c.lastHurt && sim.time - c.lastHurt.t < 30 ? c.lastHurt.cause : c.needs.food <= 0 ? "hunger" : c.needs.energy <= 0 ? "exhaustion" : "wounds");
+  const causeOf = (c) => (c.lastHurt && sim.time - c.lastHurt.t < 30 ? c.lastHurt.cause : c.failing && sim.time - c.failing.t < 5 ? c.failing.cause : c.needs.food <= 0 ? "hunger" : c.needs.energy <= 0 ? "exhaustion" : "wounds");
 
   function rouse(c) {
     if (!c.sleeping && !c.inside) return;
+    if (c.cradle) return;
     if (c.task) cancelTask(sim, c);
     wake(sim, c);
     c.pauseUntil = sim.time + 1.5;
@@ -263,7 +281,9 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
 
   function hurt(c, damage, cause = "wounds", by = null) {
     if (!c?.alive) return false;
-    c.health = clamp(c.health - damage);
+    const natural = !["player", "rival"].includes(by);
+    const spared = natural && damage <= 1 && c.health - damage < SPARED_HEALTH && sim.fate.spares(c, cause);
+    c.health = spared ? Math.min(c.health, SPARED_HEALTH) : clamp(c.health - damage);
     c.lastHurt = { t: sim.time, cause, by };
     stir(c, -Math.min(0.2, damage * 0.6));
     sim.touch(c);
@@ -277,25 +297,16 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     leaveConversation(sim, c);
     cancelTask(sim, c);
     wake(sim, c);
-    Object.assign(c, { alive: false, health: 0, reaction: null, saying: null, homeId: null, diedAt: sim.time, causeOfDeath: cause, lookAt: null, ledByPlayer: false, followingPlayer: false, moving: false });
+    Object.assign(c, { alive: false, health: 0, reaction: null, saying: null, homeId: null, diedAt: sim.time, causeOfDeath: cause, lookAt: null, ledByPlayer: false, followingPlayer: false, moving: false, illness: null, plea: null, arc: null });
     const spot = sim.world.nearestWalkable(c.x, c.y, 6) ?? { x: c.x, y: c.y };
     sim.graves.push({ id: `g${sim.nextId("grave")}`, citizen: c.id, name: c.name, x: spot.x, y: spot.y, day: sim.day, cause });
     dirty.graves = true;
     const partner = sim.citizen(c.partnerId);
-    if (partner) partner.partnerId = null;
-    if (!["player", "rival"].includes(by) || cause === "strike") mourn(c);
+    if (partner) Object.assign(partner, { partnerId: null, married: false });
+    sim.fate.onDeath(c, cause, by);
     sim.touch(c);
-    sim.emit("died", { from: c.id, fromName: c.name, cause, by });
+    sim.emit("died", { from: c.id, fromName: c.name, cause, by, age: c.age });
     return true;
-  }
-
-  function mourn(lost) {
-    for (const c of sim.living()) {
-      const affinity = c.relations[lost.id]?.affinity ?? 0;
-      const dear = c.partnerId === null && lost.partnerId === c.id;
-      stir(c, -(0.05 + Math.max(0, affinity) * 0.25 + (dear ? 0.2 : 0)));
-      remember(sim, c, t(sim.language, "memory.died", { name: lost.name }), dear ? 1 : clamp(0.55 + affinity * 0.35, 0.4, 0.95));
-    }
   }
 
   function revive(c) {
@@ -304,7 +315,8 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     dirty.graves = true;
     for (const need of Object.keys(c.needs)) c.needs[need] = Math.max(c.needs[need], 0.6);
     const spot = sim.world.nearestWalkable(c.x, c.y, sim.world.size) ?? sim.world.center;
-    Object.assign(c, { alive: true, health: 0.8, x: spot.x, y: spot.y, moodEvent: 0.15, pauseUntil: sim.time + 2, diedAt: null, partnerId: null, lastHurt: null });
+    Object.assign(c, { alive: true, health: 0.8, x: spot.x, y: spot.y, moodEvent: 0.15, pauseUntil: sim.time + 2, diedAt: null, partnerId: null, married: false, lastHurt: null, failing: null, cradle: null, returned: true });
+    sim.fate.onRevival(c);
     c.belief.faith = clamp(c.belief.faith + 0.3);
     remember(sim, c, t(sim.language, "memory.revived"), 1);
     assignHomes(sim);
@@ -321,10 +333,12 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     const y = Number.isFinite(fields.y) ? fields.y : sim.world.center.y;
     const spot = sim.world.nearestWalkable(x, y, sim.world.size) ?? { x, y };
     const c = createCitizen(sim, { ...fields, id, x: spot.x, y: spot.y });
+    c.parents = fields.parents ?? null;
     sim.citizens.push(c);
+    sim.touch(c);
+    if (fields.quiet) return c;
     remember(sim, c, t(sim.language, "memory.born"), 0.8);
     assignHomes(sim);
-    sim.touch(c);
     sim.emit("arrived", { from: c.id, fromName: c.name, newcomer: true });
     return c;
   }
@@ -415,7 +429,8 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
   }
 
   function drainPatch() {
-    const patch = sim.world.drainDirty();
+    if (heldDrains > 0) heldDrains--;
+    const patch = heldDrains > 0 ? {} : sim.world.drainDirty();
     if (dirty.citizens.size) {
       patch.citizens = [...dirty.citizens].map(sim.citizen).filter(Boolean).map(publicCitizen);
       dirty.citizens.clear();
@@ -447,15 +462,22 @@ export function createSim({ seed = 1, roster, mind = null, language, saved = nul
     return {
       ...publicCitizen(c), memories: c.memories.map((m) => ({ ...m })), home: sim.world.buildings.get(c.homeId)?.name ?? null,
       trade: sim.society.trades.find((trade) => trade.id === c.tradeId)?.name ?? null, causeOfDeath: c.causeOfDeath ?? null,
+      feelings: feelingsNow(sim, c), arc: c.arc && { ...c.arc, next: arcText(sim.language, c.arc, "next") }, plea: c.plea?.text ?? null,
+      family: familyOf(c),
       relations: Object.fromEntries(Object.entries(publicCitizen(c).relations).map(([key, r]) => [key, { ...r, name: sim.citizen(key)?.name ?? key }])),
     };
   }
+
+  const familyOf = (c) => ({
+    parents: (c.parents ?? []).map((id) => sim.citizen(id)).filter(Boolean).map(({ id, name, alive }) => ({ id, name, alive })),
+    children: sim.citizens.filter((o) => o.parents?.includes(c.id)).map(({ id, name, age, alive }) => ({ id, name, age, alive })),
+  });
 
   function serialize() {
     return JSON.parse(JSON.stringify({
       version: SAVE_VERSION, seed: sim.seed, language: sim.language, speed: sim.speed, time: sim.time, foundedAt: sim.foundedAt, rng: sim.rng.state(), serial: sim.serial, roster: people, settled: [...sim.settled],
       world: sim.world.serialize(), stock: sim.stock.serialize(), citizens: sim.citizens.map(serializeCitizen), graves: sim.graves,
-      society: sim.society.serialize(), climate: sim.climate.serialize(), wildlife: sim.wildlife.serialize(), economy: sim.economy.serialize(), avatar: sim.avatar.serialize(),
+      society: sim.society.serialize(), climate: sim.climate.serialize(), wildlife: sim.wildlife.serialize(), economy: sim.economy.serialize(), avatar: sim.avatar.serialize(), fate: sim.fate.serialize(), chronicle: sim.chronicle,
     }));
   }
 

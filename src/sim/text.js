@@ -1,3 +1,5 @@
+import { aName, sentence, theName } from "./grammar.js";
+
 export const NAMES = {
   es: {
     items: { wood: "madera", stone: "piedra", berries: "bayas", fish: "pescado", meat: "carne", wheat: "trigo", meal: "guiso" },
@@ -90,9 +92,9 @@ const MESSAGES = {
     "label.help_build": (v) => `Ayudar a construir ${v.name}`,
     "label.talk": (v) => `Hablar con ${v.to}`,
     "label.give": (v) => `Regalar ${v.item} a ${v.to}`,
-    "label.go": (v) => `Ir: ${v.place}`,
+    "label.go": (v) => `Ir a ${v.place}`,
     "label.follow": (v) => `Seguir a ${v.to}`,
-    "label.relax": (v) => `Descansar: ${v.place}`,
+    "label.relax": (v) => `Descansar en ${v.place}`,
     "label.celebrate": () => "Celebrar junto al fuego",
     "label.defend": (v) => (v.kind ? `Defender al pueblo: ${v.kind}` : "Hacer guardia"),
     "label.heal": (v) => `Curar a ${v.to}`,
@@ -123,6 +125,7 @@ const MESSAGES = {
     "fail.nofarm": () => "no hay ninguna granja",
     "fail.farmidle": () => "los cultivos no necesitan nada ahora",
     "fail.winter": () => "la tierra está helada",
+    "fail.child": () => "todavía no tiene edad para eso",
     "fail.ingredients": () => "faltan ingredientes para cocinar",
     "fail.nofire": () => "no hay dónde cocinar",
     "fail.kind": (v) => `no existe el edificio "${v.kind}"`,
@@ -150,6 +153,8 @@ const MESSAGES = {
     "memory.fail": (v) => `No pude: ${v.label}. ${v.reason}.`,
     "memory.born": () => "Llegué a esta tierra para empezar de nuevo.",
     "memory.built": (v) => `Terminamos ${v.name}.`,
+    "memory.mended": (v) => `Volvimos a poner en pie ${v.name}.`,
+    "child.bio": (v) => `Nació en este valle. Es de ${v.a} y ${v.b}.`,
     "memory.home": (v) => `Ahora vivo en ${v.name}.`,
     "memory.talk": (v) => `Hablé con ${v.to}: "${v.text}"`,
     "memory.bond.friend": (v) => `${v.to} y yo tenemos una amistad de verdad.`,
@@ -193,7 +198,7 @@ const MESSAGES = {
     "voice": () => "la voz",
     "stranger": () => "la persona forastera",
     "opinion.none": () => "Nunca vi nada fuera de lo común.",
-    "opinion.stranger": () => "Hay alguien nuevo por aquí. No sé qué pensar todavía.",
+    "opinion.stranger": () => "Hay alguien nuevo por acá. No sé qué pensar todavía.",
     "opinion.strangerGood": () => "Esa persona forastera tiene buen corazón.",
     "opinion.strangerBad": () => "Esa persona forastera me da miedo.",
     "opinion.adore": () => "Es nuestro dios y le confío la vida.",
@@ -244,9 +249,9 @@ const MESSAGES = {
     "label.help_build": (v) => `Help build ${v.name}`,
     "label.talk": (v) => `Talk with ${v.to}`,
     "label.give": (v) => `Give ${v.item} to ${v.to}`,
-    "label.go": (v) => `Go: ${v.place}`,
+    "label.go": (v) => `Go to ${v.place}`,
     "label.follow": (v) => `Follow ${v.to}`,
-    "label.relax": (v) => `Rest: ${v.place}`,
+    "label.relax": (v) => `Rest at ${v.place}`,
     "label.celebrate": () => "Celebrate by the fire",
     "label.defend": (v) => (v.kind ? `Defend the village: ${v.kind}` : "Stand guard"),
     "label.heal": (v) => `Heal ${v.to}`,
@@ -277,6 +282,7 @@ const MESSAGES = {
     "fail.nofarm": () => "there is no farm",
     "fail.farmidle": () => "the crops need nothing right now",
     "fail.winter": () => "the ground is frozen",
+    "fail.child": () => "is not old enough for that yet",
     "fail.ingredients": () => "there are not enough ingredients to cook",
     "fail.nofire": () => "there is nowhere to cook",
     "fail.kind": (v) => `there is no building "${v.kind}"`,
@@ -304,6 +310,8 @@ const MESSAGES = {
     "memory.fail": (v) => `I could not: ${v.label}. ${v.reason}.`,
     "memory.born": () => "I came to this land to start again.",
     "memory.built": (v) => `We finished ${v.name}.`,
+    "memory.mended": (v) => `We put ${v.name} back on its feet.`,
+    "child.bio": (v) => `Born in this valley, to ${v.a} and ${v.b}.`,
     "memory.home": (v) => `I now live in ${v.name}.`,
     "memory.talk": (v) => `I talked with ${v.to}: "${v.text}"`,
     "memory.bond.friend": (v) => `${v.to} and I are true friends.`,
@@ -382,10 +390,18 @@ const MESSAGES = {
 
 const lang = (language) => (language === "en" ? "en" : "es");
 
+const withPlace = (language, vars) => ({ ...vars, place: theName(language, vars.place) });
+const withName = (language, vars) => ({ ...vars, name: theName(language, vars.name) });
+const PLACED = {
+  "label.go": withPlace, "label.relax": withPlace, "label.help_build": withName, "memory.built": withName, "memory.mended": withName, "memory.home": withName,
+  "label.build": (language, vars) => ({ ...vars, name: Object.values(NAMES[language].buildings).includes(vars.name) ? aName(language, vars.name) : theName(language, vars.name) }),
+  "memory.helped": (language, vars) => ({ ...vars, building: theName(language, vars.building) }),
+};
+
 export function t(language, key, vars = {}) {
   const message = MESSAGES[lang(language)][key];
   if (!message) throw new Error(`Missing text: ${key}`);
-  return message(vars);
+  return PLACED[key] ? sentence(message(PLACED[key](lang(language), vars))) : message(vars);
 }
 
 export function nameOf(language, group, id) {

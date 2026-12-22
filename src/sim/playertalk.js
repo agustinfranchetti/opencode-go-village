@@ -12,6 +12,7 @@ const LOCAL_THINKING = 0.9;
 const MIND_BUSY_SECONDS = 25;
 const MIND_IDLE_SECONDS = 7;
 const LINGER_SECONDS = 7;
+const ATTENTION_SECONDS = 9;
 
 export function playerSay(sim, id, rawText) {
   const c = sim.citizen(id);
@@ -31,12 +32,32 @@ export function playerSay(sim, id, rawText) {
   c.moving = false;
   c.needs.social = clamp(c.needs.social + 0.08);
   if (voice) {
+    const first = !c.belief.divine;
     c.belief.seen++;
-    nudgeBelief(sim, c, { faith: 0.05, fear: c.belief.divine ? 0 : 0.03, divine: true });
+    nudgeBelief(sim, c, { faith: first ? 0.12 : 0, fear: first ? 0.04 : 0, divine: true });
   }
   if (!c.belief.seen) c.belief.seen = 1;
   remember(sim, c, t(sim.language, voice ? "memory.voice" : "memory.player", { name: avatar.nameFor(c), text: text.slice(0, 160) }), 0.7);
   sim.emit("playerSay", { to: c.id, toName: c.name, text, voice });
+  sim.touch(c);
+  return { ok: true };
+}
+
+export function attend(sim, id) {
+  const c = sim.citizen(id);
+  if (!c?.alive || c.sleeping || c.inside || c.cradle || c.task?.source === "god" || ["flee", "panic"].includes(c.task?.kind) || c.reaction?.kind === "flee") return { ok: false };
+  const { avatar } = sim;
+  const voice = !avatar.active || distance(c, avatar) > VOICE_FROM_SKY;
+  const until = sim.time + realTime(sim, ATTENTION_SECONDS);
+  if (c.conversation?.with === "player") {
+    if (c.playerTalk?.answered && !c.playerTalk.action) c.conversation.until = Math.max(c.conversation.until, until);
+    return { ok: true };
+  }
+  leaveConversation(sim, c);
+  c.playerTalk = { text: "", voice, at: sim.time, answered: true, action: null, wasAsleep: false };
+  c.conversation = { id: "player", with: "player", turn: "player", topic: null, startedAt: sim.time, engaged: true, until };
+  c.reaction = null;
+  c.moving = false;
   sim.touch(c);
   return { ok: true };
 }
@@ -71,22 +92,24 @@ function answerLocally(sim, c) {
   answerPlayer(sim, c, drowsy + reply.text, reply.tone, reply.action);
 }
 
-export function answerPlayer(sim, c, text, tone, action = null) {
+export function answerPlayer(sim, c, text, tone, action = null, extra = {}) {
   const { avatar } = sim;
   const lingers = avatar.active && distance(c, avatar) < 7 && !action;
   const now = sim.time;
   if (!c.playerTalk) {
-    utter(sim, c, "player", text, tone);
+    utter(sim, c, "player", text, tone, extra);
     return;
   }
   Object.assign(c.playerTalk, { answered: true, action });
   c.conversation.turn = "player";
   c.conversation.until = now + realTime(sim, speechSeconds(text) + (lingers ? LINGER_SECONDS : 0.3));
-  utter(sim, c, "player", text, tone);
+  utter(sim, c, "player", text, tone, extra);
   remember(sim, c, t(sim.language, "memory.answered", { name: playerNameFor(sim, c, c.playerTalk.voice), text: text.slice(0, 140) }), 0.45);
   c.needs.social = clamp(c.needs.social + 0.06);
-  stir(c, tone === "cold" || tone === "hostile" ? -0.02 : 0.05);
-  nudgeBelief(sim, c, { faith: tone === "warm" ? 0.03 : 0.01, fear: tone === "cold" ? 0 : -0.02 });
+  c.lastReactionAt = now;
+  const sour = tone === "cold" || tone === "hostile";
+  nudgeBelief(sim, c, { faith: sour ? -0.05 : tone === "warm" ? 0.03 : 0, fear: sour ? 0 : -0.02 });
+  stir(c, sour ? -0.02 : 0.05);
 }
 
 function obey(sim, c, action) {

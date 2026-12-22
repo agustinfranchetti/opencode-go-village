@@ -1,5 +1,6 @@
 import { DAY_SECONDS, NEEDS, WORK_KINDS } from "../shared/content.js";
 import { genderOf, inventIdentity, styleFor, temperFromTrait } from "./identity.js";
+import { heartOf } from "./feelings.js";
 import { clamp } from "./movement.js";
 import { t } from "./text.js";
 
@@ -12,6 +13,9 @@ const PER_DAY = {
 };
 const COMPANY_COMFORT = 0.72;
 const MOOD_SECONDS = 40;
+const SPARED_HEALTH = 0.08;
+const COLD_PER_DAY = 0.2;
+const CHILD_APPETITE = 0.6;
 const EVENT_SECONDS = 160;
 const MEMORY_LIMIT = 60;
 const MEMORY_BATCH = 24;
@@ -67,7 +71,19 @@ export function freshBody(sim) {
     path: null, pathAt: 0, stuckFor: 0, moving: false, spot: null, inside: null, sleeping: false,
     pauseUntil: 0, slowClock: sim.rng.next() * 0.5, claims: new Set(), avoid: new Map(), recentWork: [], followingPlayer: false,
     lastTalkAt: -1e9, lastReactionAt: -1e9, nextThoughtAt: sim.time + sim.rng.range(20, 120), company: 0,
+    feelings: [], illness: null, arc: null, cradle: null, parents: null, married: false, plea: null, vengeance: null, bereftOf: null, immuneUntil: 0,
   };
+}
+
+export const isAdult = (c) => c.age >= 18;
+export const stageOf = (c) => (c.age < 13 ? "child" : c.age < 18 ? "youth" : c.age < 60 ? "adult" : "elder");
+export const sizeOf = (c) => (c.age >= 18 ? 1 : round(0.38 + 0.62 * (c.age / 18), 2));
+
+export function sap(sim, c, amount, cause) {
+  if (!(amount > 0) || !c.alive) return;
+  c.failing = { cause, t: sim.time };
+  const floor = sim.fate?.spares(c, cause) ? Math.min(c.health, SPARED_HEALTH) : 0;
+  c.health = Math.max(floor, c.health - amount);
 }
 
 export function adoptTrait(c) {
@@ -83,7 +99,8 @@ export function updateNeeds(sim, c, dt) {
   const cold = sim.climate.temperature < 2;
   const shift = (need, perDay) => (needs[need] = clamp(needs[need] + perDay * days));
 
-  shift("food", (c.sleeping ? PER_DAY.foodAsleep : PER_DAY.foodAwake) * sim.society.hungerMultiplier() * (cold ? 1.15 : 1));
+  const appetite = (c.age < 14 ? CHILD_APPETITE : 1) * (c.illness ? 0.8 : 1);
+  shift("food", (c.sleeping ? PER_DAY.foodAsleep : PER_DAY.foodAwake) * sim.society.hungerMultiplier() * (cold ? 1.35 : 1) * appetite);
   if (c.sleeping) {
     shift("social", PER_DAY.socialAsleep);
     shift("energy", PER_DAY.energyAsleep * (c.inside ? 1 : 0.75) * (cold && !c.inside ? 0.8 : 1));
@@ -96,9 +113,11 @@ export function updateNeeds(sim, c, dt) {
     shift("purpose", working ? PER_DAY.purposeWorking : PER_DAY.purposeIdle);
   }
 
-  if (needs.food <= 0) c.health = clamp(c.health + PER_DAY.starving * days);
-  if (needs.energy <= 0) c.health = clamp(c.health + PER_DAY.exhausted * days);
-  if (needs.food > 0.15 && needs.energy > 0 && c.health < 1) c.health = clamp(c.health + PER_DAY.healing * (c.sleeping ? 2 : 1) * days);
+  const freezing = cold && !sim.economy?.heated;
+  if (needs.food <= 0) sap(sim, c, -PER_DAY.starving * days, "hunger");
+  if (needs.energy <= 0) sap(sim, c, -PER_DAY.exhausted * days, "exhaustion");
+  if (freezing) sap(sim, c, COLD_PER_DAY * (c.inside ? 0.8 : 1.3) * days, "cold");
+  if (needs.food > 0.15 && needs.energy > 0 && c.health < 1 && !c.illness && !freezing) c.health = clamp(c.health + PER_DAY.healing * (c.sleeping ? 2 : 1) * days);
 
   c.moodEvent *= Math.exp(-dt / EVENT_SECONDS);
   c.mood += (moodTarget(sim, c) - c.mood) * (1 - Math.exp(-dt / MOOD_SECONDS));
@@ -111,7 +130,7 @@ export function moodTarget(sim, c) {
   const bonds = Object.values(c.relations).reduce((sum, r) => sum + (r.bond === "love" ? 0.08 : r.bond === "friend" ? 0.035 : r.bond === "rival" ? -0.02 : 0), 0);
   const weather = c.inside ? 0 : { storm: -0.05, rain: -0.02, snow: -0.03 }[sim.climate.weather] ?? 0.02;
   return clamp(
-    0.02 + comfort * 0.71 + clamp(bonds, -0.08, 0.1) + (c.homeId ? 0.03 : -0.03) + (c.beauty ?? 0) + weather + sim.society.moodOffset() - (1 - c.health) * 0.15 - desperate + c.moodEvent,
+    -0.13 + comfort * 0.74 + clamp(bonds, -0.08, 0.1) + (c.homeId ? 0.03 : -0.03) + (c.beauty ?? 0) + weather + sim.society.moodOffset() - (1 - c.health) * 0.18 - desperate + c.moodEvent + heartOf(sim, c),
   );
 }
 
@@ -185,6 +204,9 @@ export function publicCitizen(c) {
     belief: { ...c.belief, faith: round(c.belief.faith), fear: round(c.belief.fear) },
     task: publicTask(c.task), conversation: publicConversation(c.conversation), thought: c.thought, busy: c.busy,
     lastFailure: c.lastFailure, diedAt: c.diedAt ?? null, inside: c.inside,
+    stage: stageOf(c), size: sizeOf(c), baby: Boolean(c.cradle), parents: c.parents ?? null, married: Boolean(c.married),
+    illness: c.illness && { kind: c.illness.kind ?? "fever", severity: round(c.illness.severity, 2), cared: c.illness.care > 0, since: c.illness.since },
+    arc: c.arc && { kind: c.arc.kind, goal: c.arc.goal, with: c.arc.with ?? null, progress: round(c.arc.progress, 2), since: c.arc.since },
   };
 }
 
@@ -202,7 +224,7 @@ export function tickCitizen(c) {
     moving: c.moving, running: c.moving && Boolean(c.running), busy: c.busy, mood: round(c.mood, 2), health: round(c.health, 2), needs: roundNeeds(c.needs), alive: c.alive,
     carry: carriedItem(c), talkingTo: talking ? c.conversation.with : null, speaking: Boolean(c.saying),
     sleeping: c.sleeping, inside: c.inside, react: c.reaction?.kind ?? null, lookAt: c.lookAt ?? null,
-    progress: round(c.task?.progress ?? 0, 2), following: c.followingPlayer,
+    progress: round(c.task?.progress ?? 0, 2), following: c.followingPlayer, ill: Boolean(c.illness), size: sizeOf(c),
   };
 }
 

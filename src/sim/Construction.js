@@ -1,5 +1,6 @@
 import { BUILDINGS } from "../shared/content.js";
 import { createCitizen, pocket, remember, stir } from "./Citizen.js";
+import { feel } from "./feelings.js";
 import { clamp } from "./movement.js";
 import { firstName, nameOf, t } from "./text.js";
 
@@ -17,6 +18,9 @@ export function buildingName(sim, kind, by) {
   const name = personal && !owner ? nameOf(sim.language, "buildings", kind) : t(sim.language, "building.named", { kind, by: owner });
   const taken = new Set([...sim.world.buildings.values()].map((b) => b.name));
   if (kind === "house" || !taken.has(name)) return name;
+  const plain = nameOf(sim.language, "buildings", kind);
+  const signed = owner && (sim.language === "en" ? `${owner}'s ${plain.toLowerCase()}` : `${plain.charAt(0).toUpperCase()}${plain.slice(1)} de ${owner}`);
+  if (signed && !taken.has(signed)) return signed;
   for (let n = 2; ; n++) if (!taken.has(`${name} ${n}`)) return `${name} ${n}`;
 }
 
@@ -80,30 +84,58 @@ export function laborOf(sim, c, site, dt) {
   return LABOR_RATE * dt * sim.society.workMultiplier(c, "building") * sim.society.laborMultiplier(helpers) * tools;
 }
 
+export function wreckBuilding(sim, building, severity) {
+  if (building.status !== "done") return false;
+  for (const c of sim.living()) if (c.inside === building.id && !c.cradle) sim.rouse(c);
+  const kept = clamp(1 - severity, 0.1, 0.9);
+  building.status = "site";
+  building.damaged = true;
+  building.laborDone = building.labor * kept;
+  building.delivered = Object.fromEntries(Object.entries(building.need).map(([item, n]) => [item, Math.min(n, Math.ceil(n * (0.35 + kept * 0.65)))]));
+  building.brokenAt = sim.time;
+  sim.world.dirty.buildings.add(building.id);
+  return true;
+}
+
+export function razeBuilding(sim, building) {
+  for (const c of sim.living()) if (c.inside === building.id && !c.cradle) sim.rouse(c);
+  sim.world.removeBuilding(building.id);
+  sim.settled.delete(building.id);
+  for (const c of sim.citizens) if (c.homeId === building.id) {
+    c.homeId = null;
+    sim.touch(c);
+  }
+  sim.emit("destroyed", { building: building.id, kind: building.kind, name: building.name });
+}
+
 export function completeBuilding(sim, building, by = null) {
   if (building.status === "done") return;
+  const repaired = Boolean(building.damaged);
   building.status = "done";
   building.delivered = { ...building.need };
   building.laborDone = building.labor;
   building.completedAt = sim.time;
+  delete building.damaged;
+  delete building.brokenAt;
   sim.world.dirty.buildings.add(building.id);
-  settleBuilding(sim, building, by);
+  settleBuilding(sim, building, by, repaired);
 }
 
-export function settleBuilding(sim, building, by = null) {
+export function settleBuilding(sim, building, by = null, repaired = false) {
   sim.settled.add(building.id);
   if (building.kind === "farm") building.crop ??= { stage: 0, tended: 0 };
   const builder = by?.name ? by : sim.citizen(building.builtBy);
-  sim.emit("built", { building: building.id, kind: building.kind, name: building.name, by: builder?.id ?? building.builtBy ?? null, byName: builder?.name ?? null });
+  sim.emit("built", { building: building.id, kind: building.kind, name: building.name, by: builder?.id ?? building.builtBy ?? null, byName: builder?.name ?? null, ...(repaired ? { repaired } : {}) });
   if (building.kind !== "campfire") linkByRoad(sim, building);
   const crew = sim.citizens.filter((c) => c.alive && (c.id === building.builtBy || c.task?.params.site === building.id));
   for (const c of crew) {
     c.needs.purpose = clamp(c.needs.purpose + 0.22);
     stir(c, 0.12);
-    remember(sim, c, t(sim.language, "memory.built", { name: building.name }), 0.55);
+    if (repaired) feel(sim, c, "mended", { about: building.id, vars: { what: building.name } });
+    remember(sim, c, t(sim.language, repaired ? "memory.mended" : "memory.built", { name: building.name }), 0.55);
   }
   for (const c of sim.citizens) if (c.alive) stir(c, 0.03);
-  if (building.labor >= 36) sim.celebrateUntil = sim.time + 50;
+  if (building.labor >= 36 && !repaired) sim.celebrateUntil = sim.time + 50;
   if (BUILDINGS[building.kind].beds) assignHomes(sim, building.builtBy);
 }
 
@@ -127,11 +159,12 @@ export const residentsOf = (sim, house) => sim.citizens.filter((c) => c.alive &&
 
 export function assignHomes(sim, firstId = null) {
   const houses = doneOf(sim).filter((b) => BUILDINGS[b.kind].beds);
-  const ids = new Set(houses.map((h) => h.id));
+  const ids = new Set([...sim.world.buildings.values()].filter((b) => BUILDINGS[b.kind].beds && (b.status === "done" || b.damaged)).map((b) => b.id));
   for (const c of sim.citizens) if (c.homeId && !ids.has(c.homeId)) c.homeId = null;
   const beds = new Map(houses.map((h) => [h, BUILDINGS[h.kind].beds - residentsOf(sim, h).length]));
   const homeless = sim.citizens.filter((c) => c.alive && !c.homeId).sort((a, b) => (b.id === firstId) - (a.id === firstId));
   for (const c of homeless) {
+    if (c.cradle) continue;
     const partnerHome = sim.citizen(c.partnerId)?.homeId;
     const open = houses.filter((h) => beds.get(h) > 0);
     const house = open.find((h) => h.id === partnerHome) ?? open.sort((a, b) => beds.get(b) - beds.get(a))[0];
@@ -141,7 +174,7 @@ export function assignHomes(sim, firstId = null) {
   }
 }
 
-function moveIn(sim, c, house) {
+export function moveIn(sim, c, house) {
   c.homeId = house.id;
   if (!residentsOf(sim, house).some((r) => r.id === house.ownerId)) {
     house.ownerId = c.id;

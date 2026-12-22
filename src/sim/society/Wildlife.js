@@ -10,6 +10,10 @@ const HARD_CAP = 24;
 const RETURN_AFTER = DAY_SECONDS * 1.5;
 const HERD_LIMIT = 8;
 const BITES_PER_VICTIM = 5;
+const DEADLY_BITES = 9;
+const WILD_BITE = 2.2;
+const HUNT_REACH = 24;
+const WINTER_REACH = 34;
 const VICTIM_MEMORY = DAY_SECONDS * 0.6;
 const LONE_RADIUS = 4.5;
 const TURN_RATE = 7;
@@ -24,7 +28,7 @@ const HABITS = {
   bear: { start: 0, stroll: 0.4, births: 0, breath: 6, sprint: 1.9, escape: 2.2, bite: 0.24, biteRest: 2.4 },
 };
 const SEASON_BIRTHS = { spring: 1.7, summer: 1.1, autumn: 0.7, winter: 0.15 };
-const BEAR_VISITS_PER_DAY = 0.12;
+const BEAR_VISITS_PER_DAY = 0.26;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -49,7 +53,9 @@ export function createWildlife(sim) {
 
   const hour = () => sim.hour ?? 12;
   const isRestTime = () => hour() >= 21 || hour() < 5.5;
-  const isWolfTime = () => hour() >= 20.5 || hour() < 5.5;
+  const hungryWinter = () => Boolean(sim.fate) && sim.climate?.season === "winter";
+  const isWolfTime = () => hour() >= (hungryWinter() ? 19.2 : 20.5) || hour() < (hungryWinter() ? 6.4 : 5.5);
+  const biteLimit = (citizen) => (sim.fate && !sim.fate.spares(citizen, "wolf") ? DEADLY_BITES : BITES_PER_VICTIM);
   const count = (kind) => animals.reduce((sum, animal) => sum + (animal.kind === kind ? 1 : 0), 0);
   const isWounded = (animal) => animal.hp <= ANIMAL_KINDS[animal.kind].hp * 0.55;
   const topSpeed = (animal) => ANIMAL_KINDS[animal.kind].speed * (0.75 + 0.25 * animal.size);
@@ -270,7 +276,7 @@ export function createWildlife(sim) {
     const avatar = sim.avatar?.active ? sim.avatar : null;
     const people = [];
     for (const citizen of sim.citizens) {
-      if (citizen.alive === false) continue;
+      if (citizen.alive === false || citizen.cradle) continue;
       const task = citizen.task;
       const item = task?.params?.item ?? task?.item;
       people.push({ citizen, id: citizen.id, x: citizen.x, y: citizen.y, sheltered: isSheltered(citizen), hunting: task?.action === "gather" && item === "meat" });
@@ -431,12 +437,14 @@ export function createWildlife(sim) {
 
   function daring(animal) {
     if (animal.kind === "bear") return 3;
-    return animal.bold > 0 ? Math.max(2, animals.filter((mate) => mate.herd === animal.herd && gap(mate, animal) < 14).length) : 1;
+    const pack = () => animals.filter((mate) => mate.herd === animal.herd && gap(mate, animal) < 14).length;
+    if (animal.bold <= 0 && sim.fate && animal.hunger > 0.75) return hungryWinter() ? Math.max(2, pack()) : 2;
+    return animal.bold > 0 ? Math.max(2, pack()) : 1;
   }
 
   function canAttack(person, animal) {
     if (person.sheltered) return false;
-    if ((victims[person.id]?.bites ?? 0) >= BITES_PER_VICTIM && sim.time < victims[person.id].until) return false;
+    if ((victims[person.id]?.bites ?? 0) >= biteLimit(person.citizen) && sim.time < victims[person.id].until) return false;
     if (companyAt(person.x, person.y, LONE_RADIUS) > daring(animal)) return false;
     if (senses.avatar && gap(senses.avatar, person) < 6) return false;
     return !fireAt(person.x, person.y);
@@ -444,7 +452,7 @@ export function createWildlife(sim) {
 
   function choosePrey(wolf) {
     let best = null;
-    let bestScore = 24;
+    let bestScore = hungryWinter() ? WINTER_REACH : HUNT_REACH;
     const plenty = {};
     for (const kind of PREY) plenty[kind] = count(kind) > ANIMAL_KINDS[kind].cap * 0.35;
     for (const animal of animals) {
@@ -458,7 +466,7 @@ export function createWildlife(sim) {
     }
     for (const person of senses.people) {
       if (!canAttack(person, wolf)) continue;
-      const score = gap(wolf, person) + (wolf.bold > 0 ? -8 : wolf.hunger > 0.9 ? 3 : 8);
+      const score = gap(wolf, person) + (wolf.bold > 0 ? -8 : wolf.hunger > 0.9 ? 3 : sim.fate ? 4 : 8);
       if (score < bestScore) {
         bestScore = score;
         best = person.id;
@@ -491,7 +499,7 @@ export function createWildlife(sim) {
 
   function biteCitizen(hunter, person) {
     const { citizen } = person;
-    const damage = HABITS[hunter.kind].bite * rng.range(0.8, 1.2);
+    const damage = HABITS[hunter.kind].bite * rng.range(0.8, 1.2) * (sim.fate ? WILD_BITE : 1);
     const memory = victims[person.id] && sim.time < victims[person.id].until ? victims[person.id] : { bites: 0, until: 0, told: -Infinity };
     memory.bites++;
     memory.until = sim.time + VICTIM_MEMORY;
@@ -505,7 +513,7 @@ export function createWildlife(sim) {
       tellAttack(hunter, citizen);
       sim.emit("attack", { kind: hunter.kind, animal: hunter.id, target: citizen.id, targetName: citizen.name });
     }
-    const satisfied = memory.bites >= BITES_PER_VICTIM || citizen.alive === false || citizen.health <= 0;
+    const satisfied = memory.bites >= biteLimit(citizen) || citizen.alive === false || citizen.health <= 0;
     if (!satisfied) return;
     hunter.rest = 60;
     hunter.hunger = Math.min(hunter.hunger, 0.4);
@@ -620,7 +628,7 @@ export function createWildlife(sim) {
       bear.rest = Math.max(bear.rest, 10);
     }
     if (bear.rest <= 0) {
-      const intruder = senses.people.find((person) => gap(bear, person) < (bear.bold > 0 ? 12 : 3.4) && canAttack(person, bear));
+      const intruder = senses.people.find((person) => gap(bear, person) < (bear.bold > 0 ? 12 : sim.fate ? 4.8 : 3.4) && canAttack(person, bear));
       if (intruder) {
         bear.target = intruder.id;
         return pursue(bear, intruder);

@@ -2,6 +2,7 @@ import { AVATAR_ACTS, AVATAR_FORMS, CARRY_LIMIT, CRITICAL_NEED, ITEMS, NODE_KIND
 import { carriedItem, pocket, remember, stir } from "./Citizen.js";
 import { addLabor, deliver, laborCeiling } from "./Construction.js";
 import { nudgeBelief, witness } from "./belief.js";
+import { tell } from "./chronicle.js";
 import { clamp, clearCourse, distance, distanceTo, faceToward, followCourse, setCourse, tryMove } from "./movement.js";
 import { playerLine } from "./phrases.js";
 import { heedCall } from "./replies.js";
@@ -11,6 +12,7 @@ import { firstName, nameOf, t } from "./text.js";
 
 const SIGHT = { human: 8, giant: 20, light: 14 };
 const SHOUT_RADIUS = 14;
+const CLEARANCE = 1.7;
 const ENCOUNTER_GAP = 60;
 const REACTION_SECONDS = { stare: 3, greet: 2.6, kneel: 5.5, follow: 14, flee: 6, ignore: 12 };
 const PASSIVE = new Set(["ignore", "follow"]);
@@ -66,7 +68,8 @@ export function createAvatar(sim) {
     avatar.form = AVATAR_FORMS[form] ? form : "human";
     if (name !== undefined) avatar.name = String(name ?? "").trim().slice(0, 40);
     const at = { x: Number.isFinite(x) ? x : avatar.active ? avatar.x : sim.world.center.x, y: Number.isFinite(y) ? y : avatar.active ? avatar.y : sim.world.center.y + 2 };
-    const spot = body().collides && !sim.world.isWalkable(Math.floor(at.x), Math.floor(at.y)) ? sim.world.nearestWalkable(at.x, at.y, sim.world.size * 1.5) ?? at : at;
+    let spot = body().collides && !sim.world.isWalkable(Math.floor(at.x), Math.floor(at.y)) ? sim.world.nearestWalkable(at.x, at.y, sim.world.size * 1.5) ?? at : at;
+    if (body().collides) spot = clearing(spot);
     avatar.x = clamp(spot.x, 0.5, sim.world.size - 0.5);
     avatar.y = clamp(spot.y, 0.5, sim.world.size - 0.5);
     avatar.active = true;
@@ -74,7 +77,24 @@ export function createAvatar(sim) {
     wish = { dx: 0, dy: 0, run: false };
     for (const c of sim.citizens) if (c.belief) c.lastEncounterAt = -1e9;
     sim.emit("avatar", { state: "enter", form: avatar.form, name: avatar.name });
+    const wonder = { giant: "giant", light: "glow" }[avatar.form];
+    if (wonder && sim.fate.state[wonder] !== sim.day) {
+      sim.fate.state[wonder] = sim.day;
+      tell(sim, wonder, {}, { x: avatar.x, y: avatar.y });
+    }
     return { ok: true };
+  }
+
+  function clearing(at) {
+    const crowded = (p) => [...sim.world.nodes.values()].some((node) => Math.hypot(node.x + 0.5 - p.x, node.y + 0.5 - p.y) < CLEARANCE);
+    for (let ring = 0; ring <= 9; ring += 1.5) {
+      for (let turn = 0; turn < 8; turn++) {
+        const p = { x: at.x + Math.cos((turn * Math.PI) / 4) * ring, y: at.y + Math.sin((turn * Math.PI) / 4) * ring };
+        if (sim.world.isWalkable(Math.floor(p.x), Math.floor(p.y)) && !crowded(p)) return p;
+        if (!ring) break;
+      }
+    }
+    return at;
   }
 
   function leave() {
@@ -142,6 +162,7 @@ export function createAvatar(sim) {
     else nudgeBelief(sim, c, { faith: belief.divine ? 0.02 : 0.03, fear: first ? 0.05 * (1 - temper.brave) : -0.03 });
     if (first || avatar.form !== belief.lastForm) remember(sim, c, say(`memory.sight.${avatar.form}`), avatar.form === "human" ? 0.4 : 0.9);
     belief.lastForm = avatar.form;
+    if (!c.sights?.includes(avatar.form)) c.sights = [...(c.sights ?? []), avatar.form];
     c.lastReactionAt = -1e9;
     sim.emit("sighting", { from: c.id, fromName: c.name, first, form: avatar.form });
   }
@@ -154,6 +175,7 @@ export function createAvatar(sim) {
       if (first) return c.temper.warm + c.temper.social > 0.95 ? "greet" : "stare";
       return roll < 0.3 + c.temper.social * 0.3 ? "greet" : roll < 0.65 ? "stare" : c.temper.curious > 0.75 && roll < 0.8 ? "follow" : "ignore";
     }
+    if (avatar.form === "giant" && roll < 0.85) return fear - c.temper.brave * 0.35 > faith * 0.6 ? "flee" : roll < 0.6 ? "kneel" : "stare";
     const awe = faith * 0.8 + c.temper.pious * 0.45 + (avatar.form === "human" ? 0 : 0.2);
     if (awe > 0.62 && roll < 0.35 + awe * 0.35) return "kneel";
     if (faith > 0.45 && roll > 0.78) return "follow";

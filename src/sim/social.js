@@ -1,10 +1,11 @@
 import { TONES } from "../shared/content.js";
 import { compatibility } from "./identity.js";
-import { relationOf, remember, stir } from "./Citizen.js";
+import { isAdult, relationOf, remember, stir } from "./Citizen.js";
 import { clamp, distance, faceToward } from "./movement.js";
-import { chatLine } from "./phrases.js";
+import { chatLine, TOPICS } from "./phrases.js";
 import { firstName, nameOf, t } from "./text.js";
 import { nudgeBelief } from "./belief.js";
+import { makePeace, suited } from "./fate/bonds.js";
 
 const TALK_RANGE = 2.2;
 const HEAR_RANGE = 8;
@@ -14,6 +15,7 @@ const TONE_MOOD = { warm: 0.02, playful: 0.022, neutral: 0.006, cold: -0.018, ho
 const FRIEND_AT = 0.42;
 const RIVAL_AT = -0.32;
 const LOVE_AT = 0.76;
+const COURTED_AT = 0.5;
 const MIND_PATIENCE = 4;
 const MIND_BUSY_PATIENCE = 22;
 
@@ -38,7 +40,7 @@ export function utter(sim, c, to, text, tone, extra = {}) {
 export function openConversation(sim, a, b, { topic = null, turns = null, work = null } = {}) {
   if (a === b || !canConverse(sim, a, { ignoreGod: true }) || !canConverse(sim, b)) return null;
   const talk = {
-    id: `c${sim.nextId("conversation")}`, a: a.id, b: b.id, topic: topic ?? chooseTopic(sim, a, b), turn: a.id, turns: [], used: [],
+    id: `c${sim.nextId("conversation")}`, a: a.id, b: b.id, topic: fitTopic(sim, a, b, topic) ?? chooseTopic(sim, a, b), turn: a.id, turns: [], used: [],
     max: turns ?? (sim.speed > 3 ? 2 : sim.rng.int(3, 5) + (a.temper.social + b.temper.social > 1.3 ? 1 : 0)), nextAt: sim.time + 0.4, turnSince: sim.time, startedAt: sim.time, spoken: false, work,
   };
   dressTopic(sim, talk);
@@ -64,6 +66,8 @@ export function closeConversation(sim, talk) {
   digest(sim, a, b, talk);
   digest(sim, b, a, talk);
   settleBond(sim, a, b);
+  if (talk.topic === "peace") mendTies(sim, a, b);
+  sim.fate.argued(a, b, talk.turns.some((turn) => turn.tone === "hostile") ? "hostile" : "calm");
 }
 
 function digest(sim, c, other, talk) {
@@ -127,6 +131,15 @@ export function exchange(sim, speaker, listener, tone) {
   }
 }
 
+const courting = (a, b) => (a.arc?.kind === "court" && a.arc.with === b.id) || (b.arc?.kind === "court" && b.arc.with === a.id);
+
+function mendTies(sim, a, b) {
+  const willing = 0.35 + (a.temper.warm + b.temper.warm) * 0.25 + ((b.relations[a.id]?.affinity ?? 0) > -0.3 ? 0.15 : 0);
+  if (!sim.fate.rng.chance(willing)) return;
+  makePeace(sim, a, b);
+  for (const [c, other] of [[a, b], [b, a]]) if (c.arc?.kind === "reconcile" && c.arc.with === other.id) c.arc.settled = true;
+}
+
 export function settleBond(sim, a, b) {
   const ab = relationOf(sim, a, b);
   const ba = relationOf(sim, b, a);
@@ -137,7 +150,7 @@ export function settleBond(sim, a, b) {
   if (current === "love" && low < 0.15) bond = null;
   else if (current === "friend" && low < 0.12) bond = null;
   else if (current === "rival" && mean > -0.08) bond = null;
-  if (bond !== "love" && low > LOVE_AT && !a.partnerId && !b.partnerId && Math.abs(a.age - b.age) < 20 && compatibility(a, b) > 0.3 && sim.rng.chance(0.12)) bond = "love";
+  if (bond !== "love" && low > (courting(a, b) ? COURTED_AT : LOVE_AT) && !a.partnerId && !b.partnerId && suited(a, b) && compatibility(a, b) > (courting(a, b) ? 0.1 : 0.3) && sim.rng.chance(courting(a, b) ? 0.5 : 0.12)) bond = "love";
   else if (!bond && low > FRIEND_AT) bond = "friend";
   else if (!bond && mean < RIVAL_AT) bond = "rival";
   if (bond === current) return;
@@ -146,6 +159,7 @@ export function settleBond(sim, a, b) {
   if (current === "love") {
     a.partnerId = null;
     b.partnerId = null;
+    sim.emit("parted", { a: a.id, b: b.id, aName: a.name, bName: b.name });
   }
   sim.touch(a);
   sim.touch(b);
@@ -212,11 +226,16 @@ function localLine(sim, talk, speaker, listener) {
 function toneFor(sim, talk, speaker, listener) {
   const affinity = speaker.relations[listener.id]?.affinity ?? 0;
   if (talk.topic === "friction") return affinity < -0.25 && sim.rng.chance(0.45) ? "hostile" : sim.rng.chance(0.72) ? "cold" : "neutral";
+  if (talk.topic === "peace") return sim.rng.chance(0.8) ? "warm" : "neutral";
+  if (talk.topic === "court") return sim.rng.chance(0.6) ? "warm" : "playful";
   if (talk.topic === "love") return sim.rng.chance(0.75) ? "warm" : "playful";
   if (talk.topic === "grief") return "warm";
   const warmth = speaker.temper.warm * 0.5 + affinity * 0.5 + speaker.mood * 0.3 + sim.rng.next() * 0.4;
   return warmth > 0.85 ? "warm" : warmth > 0.62 ? "playful" : "neutral";
 }
+
+const TENDER = new Set(["love", "court"]);
+const fitTopic = (sim, a, b, topic) => (TOPICS.includes(topic) && (!TENDER.has(topic) || suited(a, b)) ? topic : null);
 
 function chooseTopic(sim, a, b) {
   const affinity = a.relations[b.id]?.affinity ?? 0;
@@ -238,6 +257,8 @@ function chooseTopic(sim, a, b) {
     ["rain", weather === "rain" || weather === "storm" ? 1.6 : 0],
     ["building", site ? 1.2 : 0],
     ["wolf", lately(/lobo|oso|wolf|bear/i) ? 2 : 0],
+    ["fever", sim.citizens.some((c) => c.illness && (c.illness.kind ?? "fever") === "fever") ? 1.6 : 0],
+    ["blaze", lately(/arder|incendio|burn|fire at/i) ? 2 : 0],
     ["gossip", sim.citizens.length > 3 ? 0.7 : 0],
     ["god", a.belief.seen > 0 ? 1.5 + (a.belief.divine ? 1.5 : 0) : 0],
     ["grief", sim.graves.length ? 0.5 : 0],

@@ -37,7 +37,7 @@ const BIOS = {
   es: {
     social: "Llegó con una historia para cada persona y ganas de escuchar otras mil.", diligent: "Aprendió de su familia que las manos quietas traen problemas.",
     brave: "Una vez cruzó el bosque de noche solo para demostrar que se podía.", pious: "Dejó su aldea siguiendo una estrella que nadie más veía.",
-    warm: "Nadie que haya pasado frío a su lado siguió con frío por mucho tiempo.", curious: "Vino hasta aquí para saber qué había detrás de la colina.",
+    warm: "Nadie que haya pasado frío a su lado siguió con frío por mucho tiempo.", curious: "Vino hasta acá para saber qué había detrás de la colina.",
   },
   en: {
     social: "Arrived with a story for everyone and the wish to hear a thousand more.", diligent: "Learned from family that idle hands bring trouble.",

@@ -1,15 +1,22 @@
 import { ACTIONS, BUILDINGS, CARRY_LIMIT, CRITICAL_NEED, DAY_SECONDS, FOOD_ITEMS, ITEMS, NODE_KINDS, WORK_KINDS } from "../shared/content.js";
-import { carriedTotal, pocket, relationOf, remember, stir } from "./Citizen.js";
+import { carriedTotal, pocket, relationOf, remember, stageOf, stir } from "./Citizen.js";
 import { addLabor, buildingName, deliver, doneOf, laborCeiling, laborOf, missingFor, openSite, siteLimit, sitesOf } from "./Construction.js";
+import { DEEDS } from "./deeds.js";
 import { farmJobs, keyOf, recipeFor } from "./economy.js";
 import { centreOf, clamp, clearCourse, distance, distanceTo, faceToward, followCourse, setCourse, spotAround, spotBeside, spotFor, spotInside } from "./movement.js";
-import { prayerLine } from "./phrases.js";
 import { canConverse, exchange, hearAloud, openConversation, realTime, settleBond, takeTurn } from "./social.js";
+import { composePrayer, rememberPlea } from "./fate/prayers.js";
+import { nurse } from "./fate/fever.js";
+import { feel } from "./feelings.js";
+import { taskText } from "./lore.js";
 import { firstName, nameOf, t } from "./text.js";
 
 const SECONDS = { wood: 9, stone: 10, berries: 5, cast: 8, hammer: 2.5, stir: 11, sow: 6, tend: 4.5, reap: 2, bite: 3.4 };
 const STRANGE_FAILURES = new Set(["fail.full", "fail.rested", "fail.farmidle"]);
 const AVOID_SECONDS = 50;
+const LEASH = 14;
+const GROWN_WORK = new Set(["build", "help_build", "defend", "propose", "vote", "found_trade", "take_trade", "hunt_beast", "confront", "brawl", "wed", "douse"]);
+const GROWN_ITEMS = new Set(["wood", "stone", "meat", "fish"]);
 export const FISH_RESERVE = 8;
 
 class Blocked extends Error {
@@ -19,7 +26,7 @@ class Blocked extends Error {
     this.vars = vars;
   }
 }
-const need = (condition, key, vars) => {
+export const need = (condition, key, vars) => {
   if (!condition) throw new Blocked(key, vars);
   return condition;
 };
@@ -40,7 +47,7 @@ export function* walk(sim, c, target, { run = false, place = null, near = 0.3 } 
   throw new Blocked("fail.lost");
 }
 
-function* approach(sim, c, find, range, { run = false, seconds = 30 } = {}) {
+export function* approach(sim, c, find, range, { run = false, seconds = 30 } = {}) {
   const deadline = sim.time + seconds;
   while (sim.time < deadline) {
     const target = find();
@@ -69,7 +76,7 @@ function* approach(sim, c, find, range, { run = false, seconds = 30 } = {}) {
   return false;
 }
 
-function act(sim, c, seconds, pose, { step = "work", face = null, each = null, until = null } = {}) {
+export function act(sim, c, seconds, pose, { step = "work", face = null, each = null, until = null } = {}) {
   let elapsed = 0;
   return {
     step, pose, progress: 0,
@@ -84,8 +91,8 @@ function act(sim, c, seconds, pose, { step = "work", face = null, each = null, u
   };
 }
 
-const toolSpeed = (sim, c, work) => sim.society.workMultiplier(c, work) * (sim.workshopOpen ? 1.12 : 1) * (c.needs.energy < 0.2 ? 0.8 : 1);
-function labour(sim, c, work, seconds, pose, options) {
+const toolSpeed = (sim, c, work) => sim.society.workMultiplier(c, work) * (sim.workshopOpen ? 1.06 + sim.economy.tools * 0.1 : 1) * (c.needs.energy < 0.2 ? 0.8 : 1);
+export function labour(sim, c, work, seconds, pose, options) {
   return act(sim, c, seconds / toolSpeed(sim, c, work), pose, { ...options, each: (dt) => { sim.society.practice(c, work, dt); return options?.each?.(dt); } });
 }
 
@@ -171,7 +178,7 @@ function* harvestNode(sim, c, node, item, limit, mayTake = () => true) {
   const pose = { wood: "chop", stone: "mine", berries: "pick" }[item];
   let taken = 0;
   while (taken < limit && carriedTotal(c) < CARRY_LIMIT && sim.world.nodes.get(node.id) === node && node.amount >= 1 && mayTake(node)) {
-    yield labour(sim, c, work, SECONDS[item], pose, { face: node });
+    yield labour(sim, c, work, SECONDS[item] * (item === "berries" && sim.climate.season === "winter" ? 3.4 : 1), pose, { face: node });
     const got = sim.world.takeFromNode(node.id, 1);
     if (!got) break;
     pocket(c, item, got);
@@ -187,7 +194,7 @@ function* fishFor(sim, c, wanted, casts) {
   for (let n = 0; n < casts && caught < wanted && carriedTotal(c) < CARRY_LIMIT; n++) {
     if (sim.wildlife.fish < 1) break;
     yield labour(sim, c, "fishing", SECONDS.cast, "fish", { face: shore.water ?? shore });
-    const luck = clamp(0.5 + sim.society.skillOf(c, "fishing") * 0.35 + sim.wildlife.fish / 200, 0.2, 0.95);
+    const luck = clamp(0.5 + sim.society.skillOf(c, "fishing") * 0.35 + sim.wildlife.fish / 200 - (sim.climate.season === "winter" ? 0.36 : 0), 0.2, 0.95);
     if (sim.rng.chance(luck) && sim.wildlife.fish >= 1) {
       takeFish(sim, 1);
       pocket(c, "fish", 1);
@@ -294,6 +301,10 @@ const DEFINITIONS = {
           for (let n = 0; n < helpings; n++) yield* eatOne(sim, c, item);
           meals++;
         }
+        if (meals && c.company > 1 && sim.fate.state.said[`feast:${c.id}`] !== sim.day) {
+          sim.fate.state.said[`feast:${c.id}`] = sim.day;
+          feel(sim, c, "feast");
+        }
         need(meals > 0, "fail.nofood");
       },
     };
@@ -302,7 +313,7 @@ const DEFINITIONS = {
   sleep(sim, c) {
     const night = sim.isNight;
     need(night || c.needs.energy < 0.75, "fail.rested");
-    const home = sim.world.buildings.get(c.homeId);
+    const home = usableHome(sim, c);
     return {
       label: t(sim.language, night ? "label.sleep" : "label.nap", { home: Boolean(home) }),
       *run() {
@@ -488,7 +499,7 @@ const DEFINITIONS = {
     const site = need(sim.world.buildings.get(params.site), "fail.sitegone");
     need(site.status === "site", "fail.sitedone");
     need(sim.world.reachable(c, site), "fail.path", { place: site.name });
-    return { label: t(sim.language, "label.help_build", { name: site.name }), run: () => raiseSite(sim, c, site) };
+    return { label: site.damaged ? taskText(sim.language, "mend", { building: site.name }) : t(sim.language, "label.help_build", { name: site.name }), run: () => raiseSite(sim, c, site) };
   },
 
   talk(sim, c, params) {
@@ -611,15 +622,23 @@ const DEFINITIONS = {
 
   heal(sim, c, params) {
     const other = person(sim, c, params.to);
-    need(other.health < 0.95, "fail.healthy", { to: firstName(other.name) });
+    need(other.health < 0.95 || other.illness, "fail.healthy", { to: firstName(other.name) });
     return {
-      label: t(sim.language, "label.heal", { to: firstName(other.name) }),
+      label: other.illness ? taskText(sim.language, "tend", { name: firstName(other.name) }) : t(sim.language, "label.heal", { to: firstName(other.name) }),
       *run() {
-        if (other.inside) yield* walk(sim, c, sim.world.buildings.get(other.inside)?.door);
+        const room = sim.world.buildings.get(other.inside);
+        if (room) yield* walk(sim, c, room.door);
         else yield* reachPerson(sim, c, other, 1.4);
-        yield labour(sim, c, "healing", 8, "heal", { face: other });
+        if (room && other.inside === room.id) enter(c, room);
+        try {
+          yield labour(sim, c, "healing", other.illness ? 12 : 8, "heal", { face: other });
+        } finally {
+          if (room) wake(sim, c);
+        }
         need(other.alive, "fail.nobody");
-        other.health = clamp(other.health + 0.25 + sim.society.skillOf(c, "healing") * 0.3);
+        const relief = 0.25 + sim.society.skillOf(c, "healing") * 0.3;
+        if (!other.illness) other.health = clamp(other.health + relief);
+        nurse(sim, c, other);
         exchange(sim, c, other, "warm");
         remember(sim, other, t(sim.language, "memory.healed", { from: firstName(c.name) }), 0.6);
       },
@@ -686,14 +705,16 @@ const DEFINITIONS = {
         const altars = doneOf(sim).filter((b) => BUILDINGS[b.kind].role === "faith" && sim.world.reachable(c, b)).sort((a, b) => distanceTo(c, a) - distanceTo(c, b));
         const altar = altars[0];
         if (altar) yield* walk(sim, c, () => (altar.w > 1 ? spotBeside(sim, c, altar) : spotAround(sim, c, altar, { min: 0.9, max: 2.4 })));
-        const text = String(params.text || prayerFor(sim, c)).slice(0, 240);
+        const wish = composePrayer(sim, c);
+        const text = String(params.text || wish.text).slice(0, 240);
         c.thought = text;
         yield act(sim, c, altar ? 9 : 7, "pray", { face: altar ?? null });
         sim.society.practice(c, "faith", 8);
         c.needs.purpose = clamp(c.needs.purpose + (altar ? 0.14 : 0.08));
         c.lastPrayerAt = sim.time;
         stir(c, 0.04);
-        sim.emit("prayer", { from: c.id, fromName: c.name, text });
+        rememberPlea(sim, c, { ...wish, text });
+        sim.emit("prayer", { from: c.id, fromName: c.name, text, wish: wish.key, about: wish.about });
       },
     };
   },
@@ -773,7 +794,7 @@ const DEFINITIONS = {
 
 class Refused extends Error {}
 
-function enter(c, building) {
+export function enter(c, building) {
   c.inside = building.id;
   c.x = building.x + building.w / 2;
   c.y = building.y + building.h / 2;
@@ -795,8 +816,13 @@ export function wake(sim, c) {
 export const wakeHour = (sim, c) => 6.1 + c.chronotype * 0.8 + (sim.climate.season === "winter" ? 0.6 : 0);
 export const bedHour = (sim, c) => (sim.society.hasLaw("curfew") ? 21.6 : 22) + c.chronotype - (sim.climate.season === "winter" ? 0.7 : 0);
 
+const usableHome = (sim, c) => {
+  const home = sim.world.buildings.get(c.homeId);
+  return home?.status === "done" && !(home.fire > 0) ? home : null;
+};
+
 function wakesUp(sim, c, home) {
-  if (home && sim.world.buildings.get(home.id) !== home) return true;
+  if (home && usableHome(sim, c) !== home) return true;
   if (c.needs.food < 0.1 && c.needs.energy > 0.3 && sim.stock.food() > 0.1) return true;
   const { hour } = sim;
   const bedtime = hour >= bedHour(sim, c) - 0.3 || hour < wakeHour(sim, c);
@@ -830,9 +856,10 @@ function* hunt(sim, c) {
 
 function* fight(sim, c, threat) {
   const deadline = sim.time + 45;
+  const start = { x: c.x, y: c.y };
   while (sim.time < deadline && c.health > 0.4) {
     const danger = animalOf(sim, threat.id);
-    if (!danger) break;
+    if (!danger || strayed(sim, start, danger)) break;
     const close = yield* approach(sim, c, () => animalOf(sim, threat.id), 1.7, { run: true, seconds: 14 });
     if (!close) break;
     yield labour(sim, c, "guarding", 1.1, "fight", { face: danger });
@@ -942,18 +969,22 @@ function* raiseSite(sim, c, site) {
   }
 }
 
+function strayed(sim, start, danger) {
+  if (distance(start, danger) < LEASH && distance(danger, sim.world.center) < 24) return false;
+  return !sim.living().some((o) => !o.inside && distance(o, danger) < 5);
+}
+
 export const bestSkill = (c) => WORK_KINDS.reduce((best, work) => ((c.skills[work] ?? 0) > (c.skills[best] ?? 0) ? work : best), WORK_KINDS[0]);
 
 function settleTrade(sim, c, trade) {
-  c.goal = t(sim.language, "goal", { work: trade.work });
+  const calling = t(sim.language, "goal", { work: trade.work });
   c.needs.purpose = clamp(c.needs.purpose + 0.25);
-  sim.emit("goal", { from: c.id, fromName: c.name, text: c.goal });
+  if (c.arc) c.baseGoal = calling;
+  else {
+    c.goal = calling;
+    sim.emit("goal", { from: c.id, fromName: c.name, text: c.goal });
+  }
   remember(sim, c, t(sim.language, "memory.trade", { name: trade.name }), 0.65);
-}
-
-function prayerFor(sim, c) {
-  const key = c.belief.fear > 0.5 ? "fear" : c.health < 0.5 ? "sick" : sim.economy.foodDays < 1 ? "food" : sim.climate.season === "winter" ? "winter" : c.needs.social < 0.3 ? "lonely" : "thanks";
-  return prayerLine(sim.rng, sim.language, key);
 }
 
 function strollSpot(sim, c) {
@@ -989,6 +1020,20 @@ function readAction(action) {
   return { action: id, params: { ...rest, ...params }, source };
 }
 
+export function feasible(sim, c, { action, params = {} }) {
+  const define = [DEFINITIONS, DEEDS].find((book) => Object.hasOwn(book, action ?? ""))?.[action];
+  if (!define) return { ok: false, reason: t(sim.language, "fail.unknown", { action }) };
+  const law = sim.society.forbids?.(c, { action, ...params });
+  if (law) return { ok: false, reason: law };
+  try {
+    define(sim, c, params);
+    return { ok: true };
+  } catch (error) {
+    if (!(error instanceof Blocked)) throw error;
+    return { ok: false, reason: t(sim.language, error.key, error.vars) };
+  }
+}
+
 export function startTask(sim, c, raw, sourceOption = null) {
   const request = readAction(raw);
   const source = (typeof sourceOption === "string" ? sourceOption : sourceOption?.source) ?? request.source ?? "mind";
@@ -998,8 +1043,9 @@ export function startTask(sim, c, raw, sourceOption = null) {
     return { ok: false, reason };
   };
   if (!c?.alive) return { ok: false, reason: t(sim.language, "fail.dead") };
-  const define = Object.hasOwn(DEFINITIONS, action ?? "") ? DEFINITIONS[action] : null;
+  const define = [DEFINITIONS, DEEDS].find((book) => Object.hasOwn(book, action ?? ""))?.[action] ?? null;
   if (!define || (!ACTIONS[action] && source === "mind")) return refuse(t(sim.language, "fail.unknown", { action }));
+  if (c.cradle || (stageOf(c) === "child" && source !== "god" && (GROWN_WORK.has(action) || GROWN_ITEMS.has(params.item)))) return refuse(t(sim.language, "fail.child"), labelGuess(sim, action, params));
   if (c.task?.source === "god" && source !== "god") return { ok: false, reason: t(sim.language, "fail.godtask") };
   if (c.ledByPlayer && source === "mind" && params.place !== "player" && sim.avatar.active) return { ok: false, reason: t(sim.language, "fail.led", { name: sim.avatar.nameFor(c) }) };
   if (source !== "god") {

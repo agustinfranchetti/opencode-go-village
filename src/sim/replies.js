@@ -1,7 +1,8 @@
 import { CRITICAL_NEED } from "../shared/content.js";
-import { readOrder } from "../divine/orders.js";
+import { onlyAsks, readOrder } from "../divine/orders.js";
 import { playerLine } from "./phrases.js";
 import { clamp } from "./movement.js";
+import { feasible } from "./tasks.js";
 import { firstName, levelName, nameOf, needName, t } from "./text.js";
 
 const fold = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -45,8 +46,7 @@ export function replyLocally(sim, c, original, { voice = false } = {}) {
 
   if (belief.fear > 0.65 && belief.fear > belief.faith && intent !== "thanks") return answer(say("terror"), "cold");
 
-  const asking = /[?¿]/.test(original) && !/\b(puedes|podes|podrias|quieres|queres|can you|could you|would you|will you)\b/.test(text);
-  const order = asking || ["thanks", "how", "doing", "who", "insult"].includes(intent) ? null : readOrder(sim, original, { subject: c });
+  const order = onlyAsks(original) || ["thanks", "how", "doing", "who", "insult"].includes(intent) ? null : readOrder(sim, original, { subject: c });
   if (order && POLITE_ORDERS.has(order.action)) return decide(sim, c, order, say, answer);
 
   switch (intent) {
@@ -94,12 +94,14 @@ export function replyLocally(sim, c, original, { voice = false } = {}) {
 }
 
 export function heedCall(sim, c, words) {
-  if (/[?¿]/.test(words) || c.task?.source === "god" || c.needs.food < CRITICAL_NEED) return null;
+  if (onlyAsks(words) || c.task?.source === "god" || c.needs.food < CRITICAL_NEED) return null;
   const order = readOrder(sim, words, { subject: c }) ?? (intentOf(fold(words)) === "follow" ? { action: "go", place: "player", seconds: 40 } : null);
   return order && POLITE_ORDERS.has(order.action) && sim.rng.next() < willingness(c) + 0.15 ? order : null;
 }
 
 function complaint(sim, c, say) {
+  if (c.illness) return say({ wound: "bleeding", age: "fading" }[c.illness.kind] ?? "sick");
+  if (c.bereftOf && sim.time - c.bereftOf.t < 1800) return say("grieving", { name: firstName(c.bereftOf.name) });
   if (c.needs.food < 0.35) return say("hungry", { food: needName(sim.language, "food", c.needs.food) });
   if (c.needs.energy < 0.3) return say("tired", { energy: needName(sim.language, "energy", c.needs.energy) });
   if (c.needs.social < 0.3) return say("lonely");
@@ -109,6 +111,9 @@ function complaint(sim, c, say) {
 function decide(sim, c, order, say, answer, accepted = null) {
   if (c.task?.source === "god") return answer(say("doing", { task: c.task.label.toLowerCase() }), "neutral");
   if (c.needs.food < CRITICAL_NEED && order.action !== "eat") return answer(say("bargain"), "neutral", { action: "eat" });
+  const { action, ...params } = order;
+  const able = feasible(sim, c, { action, params });
+  if (!able.ok) return answer(say("cannot", { reason: able.reason }), "neutral");
   const will = willingness(c);
   if (sim.rng.next() > will + 0.15) return answer(say(will < 0.35 || !c.belief.divine ? "refuse" : "bargain"), "neutral");
   return answer(say(accepted ?? (c.belief.divine ? "obey" : "accept")), "warm", order);

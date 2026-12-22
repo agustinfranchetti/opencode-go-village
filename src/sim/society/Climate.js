@@ -157,6 +157,10 @@ export function createClimate(sim) {
     temperature = targetTemperature();
     revision++;
     if (changed) sim.emit("season", { season: next });
+    if (changed && weather === "snow" && next !== "winter") {
+      commanded = false;
+      changeWeather("clear", 5 * HOUR_SECONDS);
+    }
     if (!commanded) weatherLeft = Math.min(weatherLeft, HOUR_SECONDS);
     return { ok: true, season: next };
   }

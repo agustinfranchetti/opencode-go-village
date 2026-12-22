@@ -5,7 +5,7 @@ import { t } from "./text.js";
 const EFFECTS = {
   help: { faith: 0.22, fear: -0.1, mood: 0.08 },
   wonder: { faith: 0.14, fear: 0.05, mood: 0.02 },
-  harm: { faith: 0.03, fear: 0.32, mood: -0.12 },
+  harm: { faith: -0.08, fear: 0.32, mood: -0.12 },
 };
 
 export function opinionOf(sim, belief) {
@@ -18,10 +18,12 @@ export function opinionOf(sim, belief) {
 
 export function nudgeBelief(sim, c, { faith = 0, fear = 0, divine = false }) {
   const { belief } = c;
-  belief.faith = clamp(belief.faith + faith);
+  const before = opinionOf(sim, belief);
+  belief.faith = clamp(belief.faith + faith * (faith > 0 ? 1.15 - belief.faith : 1));
   belief.fear = clamp(belief.fear + fear * (fear > 0 ? 1.25 - c.temper.brave * 0.6 : 1));
   if (divine) belief.divine = true;
-  belief.opinion = opinionOf(sim, belief);
+  const after = opinionOf(sim, belief);
+  if (after !== before || !belief.opinion) belief.opinion = after;
   sim.touch(c);
 }
 

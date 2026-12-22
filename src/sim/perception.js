@@ -1,11 +1,19 @@
 import { ANIMAL_KINDS, BUILDINGS, BUILDING_KINDS, ITEM_IDS, WORK_KINDS } from "../shared/content.js";
+import { isAdult, stageOf } from "./Citizen.js";
 import { doneOf, missingFor, siteLimit, sitesOf } from "./Construction.js";
 import { bedsOf, farmJobs, recipeFor, wantsMore } from "./economy.js";
+import { recentTales } from "./chronicle.js";
+import { ailmentOf } from "./fate/fever.js";
+import { feelingsNow } from "./feelings.js";
+import { arcText, beastName, taskText } from "./lore.js";
 import { distance, distanceTo } from "./movement.js";
 import { bestSkill, FISH_RESERVE, hasFoodSource, nearestPredator, nearestShore, nodeSource, preyFor, threatNear } from "./tasks.js";
 import { firstName, levelName, nameOf, needName, t, timeName } from "./text.js";
 
 const NEARBY = 14;
+const AILMENTS = { fever: ["Tenés fiebre", "You have a fever"], wound: ["Tenés una herida que no deja de sangrar", "You have a wound that will not stop bleeding"], age: ["Se te están yendo las fuerzas: ya viviste mucho", "You are fading with old age"] };
+const GROWN_ONLY = new Set(["build", "help_build", "defend", "propose", "vote", "found_trade", "take_trade", "farm", "cook", "teach", "heal"]);
+const HEAVY_ITEMS = new Set(["wood", "stone", "meat", "fish"]);
 const round = (value, digits = 1) => Math.round(value * 10 ** digits) / 10 ** digits;
 
 export function optionsFor(sim, c) {
@@ -13,7 +21,9 @@ export function optionsFor(sim, c) {
   const { language, world, stock, society } = sim;
   const options = [];
   const item = (id) => nameOf(language, "items", id);
+  const small = stageOf(c) === "child";
   const add = (action, params, label, target = null) => {
+    if (small && (GROWN_ONLY.has(action) || HEAVY_ITEMS.has(params.item))) return;
     if (society.forbids?.(c, { action, ...params })) return;
     options.push({ id: `o${options.length + 1}`, action, params, label, distance: target ? round(distanceTo(c, target)) : 0 });
   };
@@ -40,9 +50,9 @@ export function optionsFor(sim, c) {
 
   for (const site of sitesOf(sim)) {
     const missing = Object.entries(missingFor(sim, site)).map(([id, n]) => `${n} ${item(id)}`).join(", ");
-    add("help_build", { site: site.id }, `${t(language, "label.help_build", { name: site.name })}${missing ? ` (- ${missing})` : ""}`, site);
+    add("help_build", { site: site.id }, `${site.damaged ? taskText(language, "mend", { building: site.name }) : t(language, "label.help_build", { name: site.name })}${missing ? ` (- ${missing})` : ""}`, site);
   }
-  if (sitesOf(sim).length < siteLimit(sim)) {
+  if (sitesOf(sim).length < siteLimit(sim) && isAdult(c)) {
     for (const kind of BUILDING_KINDS.filter((id) => wantsMore(sim, id))) {
       const cost = Object.entries(BUILDINGS[kind].cost).map(([id, n]) => `${stock.get(id)}/${n} ${item(id)}`).join(", ");
       add("build", { kind }, `${t(language, "label.build", { name: nameOf(language, "buildings", kind) })} (${cost})`);
@@ -53,7 +63,7 @@ export function optionsFor(sim, c) {
   for (const other of around.slice(0, 8)) {
     const name = { to: firstName(other.name) };
     if (!other.sleeping && !other.inside) add("talk", { to: other.id }, t(language, "label.talk", name), other);
-    if (other.health < 0.9) add("heal", { to: other.id }, t(language, "label.heal", name), other);
+    if (other.health < 0.9 || other.illness) add("heal", { to: other.id }, other.illness ? taskText(language, "tend", { name: name.to }) : t(language, "label.heal", name), other);
   }
   const gift = ["meal", "berries", "fish", "meat"].find((id) => (c.inventory[id] ?? 0) + stock.get(id) >= 1);
   if (gift) for (const other of around.slice(0, 3)) add("give", { to: other.id, item: gift, amount: 1 }, t(language, "label.give", { item: item(gift), to: firstName(other.name) }), other);
@@ -83,7 +93,7 @@ export function optionsFor(sim, c) {
 }
 
 function neighbours(sim, c, range) {
-  return sim.citizens.filter((o) => o !== c && o.alive && distance(o, c) <= range).sort((a, b) => distance(a, c) - distance(b, c));
+  return sim.citizens.filter((o) => o !== c && o.alive && !o.cradle && distance(o, c) <= range).sort((a, b) => distance(a, c) - distance(b, c));
 }
 
 export function placeOf(sim, c) {
@@ -103,6 +113,16 @@ export function shortagesOf(sim) {
   const add = (id, text) => shortages.push({ id, text });
   const say = (es, en) => (language === "en" ? en : es);
   if (economy.foodDays < 2) add("food", say(`Comida para ${round(economy.foodDays)} días`, `Food for ${round(economy.foodDays)} days`));
+  const names = (list) => list.slice(0, 3).map((o) => firstName(o.name)).join(", ");
+  for (const b of sim.fate.firesNow()) add("fire", say(`¡Se quema ${b.name}!`, `${b.name} is on fire!`));
+  const ill = sim.living().filter((o) => ailmentOf(o) === "fever");
+  const dying = sim.living().filter((o) => ["wound", "age"].includes(ailmentOf(o)));
+  if (dying.length) add("dying", say(`En cama, muy grave: ${names(dying)}`, `In bed and close to death: ${names(dying)}`));
+  if (ill.length) add("illness", say(`Con fiebre: ${names(ill)}`, `Down with fever: ${names(ill)}`));
+  if (!economy.heated && sim.climate.temperature < 4) add("cold", say("No queda leña y las casas están heladas", "There is no firewood and the houses are freezing"));
+  const beast = nearestPredator(sim, sim.world.center.x, sim.world.center.y, 20);
+  if (beast) add("beast", say(`Hay ${beastName(language, beast.kind)} cerca del pueblo`, `There is ${beastName(language, beast.kind)} near the village`));
+  for (const b of sitesOf(sim)) if (b.damaged) add("repair", say(`Hay que reparar: ${b.name}`, `Needs repair: ${b.name}`));
   const beds = bedsOf(sim);
   if (beds < pop) add("beds", say(`${pop - beds} personas sin cama`, `${pop - beds} people without a bed`));
   for (const id of ["wood", "stone"]) if (stock.get(id) < 8) add(id, say(`Poca ${nameOf(language, "items", id)}: ${stock.get(id)}`, `Low on ${nameOf(language, "items", id)}: ${stock.get(id)}`));
@@ -111,6 +131,9 @@ export function shortagesOf(sim) {
   if (economy.wish) add("wish", say(`Vendría bien: ${nameOf(language, "buildings", economy.wish)}`, `Would help: ${nameOf(language, "buildings", economy.wish)}`));
   return shortages;
 }
+
+const say = (language, es, en) => (language === "en" ? en : es);
+const kin = (sim, ids) => ids.map((id) => sim.citizen(id)).filter(Boolean).map(({ id, name, age, alive }) => ({ id, name, age, alive }));
 
 export function contextFor(sim, c) {
   const { language, world, society, climate, stock } = sim;
@@ -128,7 +151,11 @@ export function contextFor(sim, c) {
       partner: partner ? { id: partner.id, name: partner.name, alive: partner.alive } : null,
       carrying: { ...c.inventory },
       task: c.task && { action: c.task.action, label: c.task.label, source: c.task.source },
-      thought: c.thought,
+      thought: c.thought, stage: stageOf(c), married: Boolean(c.married),
+      arc: c.arc && { kind: c.arc.kind, goal: c.arc.goal, next: arcText(language, c.arc, "next"), with: c.arc.with ?? null, withName: c.arc.withName ?? null, progress: round(c.arc.progress, 2) },
+      feelings: feelingsNow(sim, c).slice(0, 5).map(({ text, amount }) => ({ text, amount })),
+      illness: c.illness && { kind: ailmentOf(c), text: AILMENTS[ailmentOf(c)][language === "en" ? 1 : 0], severity: round(c.illness.severity, 2), cared: c.illness.care > 0 },
+      family: { parents: kin(sim, c.parents ?? []), children: kin(sim, sim.citizens.filter((o) => o.parents?.includes(c.id)).map((o) => o.id)) },
     },
     needs: Object.fromEntries(Object.entries(c.needs).map(([need, value]) => [need, { value: round(value, 2), text: needName(language, need, value) }])),
     place: placeOf(sim, c),
@@ -147,6 +174,7 @@ export function contextFor(sim, c) {
       sites: sitesOf(sim).map((b) => ({ id: b.id, kind: b.kind, name: b.name, missing: missingFor(sim, b), progress: round(b.laborDone / b.labor, 2) })),
       shortages: shortagesOf(sim),
       dead: sim.graves.map((grave) => grave.name),
+      recent: recentTales(sim, 8),
     },
     laws: society.laws.map(({ id, text, effect }) => ({ id, text, effect })),
     proposals: society.proposals.map((p) => ({ id: p.id, text: p.text, effect: p.effect, by: p.byName, myVote: p.votes[c.id] ?? null })),
@@ -164,7 +192,7 @@ export function contextFor(sim, c) {
 
 function conversationOf(sim, c) {
   if (!c.conversation) return null;
-  if (c.conversation.with === "player") return { with: "player", withName: sim.avatar.nameFor(c), myTurn: !c.playerTalk?.answered, turns: c.playerTalk ? [{ from: "player", text: c.playerTalk.text }] : [] };
+  if (c.conversation.with === "player") return { with: "player", withName: sim.avatar.nameFor(c), myTurn: !c.playerTalk?.answered, turns: c.playerTalk?.text ? [{ from: "player", text: c.playerTalk.text }] : [] };
   const talk = sim.conversations.get(c.conversation.id);
   const other = sim.citizen(c.conversation.with);
   return { id: c.conversation.id, with: c.conversation.with, withName: other?.name ?? "", topic: talk?.topic ?? null, myTurn: c.conversation.turn === c.id, turns: (talk?.turns ?? []).map(({ from, text, tone }) => ({ from, text, tone })) };

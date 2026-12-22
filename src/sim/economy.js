@@ -7,11 +7,11 @@ const FOOD_PER_DAY = 0.92;
 const FOOD_TARGET_DAYS = { spring: 3, summer: 4, autumn: 7, winter: 5 };
 const CROP_DAYS = 1.5;
 const TENDED_DAYS = 0.4;
-export const FARM_YIELD = 14;
+export const FARM_YIELD = 9;
 const REVIEW_EVERY = 1.5;
 const ROUTINE = 0.3;
 const SPOILS_PER_DAY = { berries: 0.14, fish: 0.2, meat: 0.14, meal: 0.1, wheat: 0.015 };
-const HEARTH_WOOD_PER_DAY = 0.45;
+const HEARTH_WOOD_PER_DAY = 1.1;
 
 const RECIPES = [
   { needs: { wheat: 2, fish: 1 }, meals: 2 },
@@ -28,6 +28,8 @@ export const recipeFor = (amountOf) => RECIPES.find((recipe) => Object.entries(r
 export function keyOf(action, params = {}) {
   if (action === "gather") return `gather:${params.item}`;
   if (action === "help_build") return `help_build:${params.site}`;
+  if (action === "chore") return `chore:${params.place}`;
+  if (action === "douse") return `douse:${params.building}`;
   return action;
 }
 
@@ -41,7 +43,7 @@ export function createEconomy(sim) {
   let reviewIn = 0;
   let cropClock = 0;
   const economy = {
-    foodDays: 2, jobs: [], wish: null, lastPlanAt: sim.time - DAY_SECONDS, heated: true, wellNear: new Map(),
+    foodDays: 2, jobs: [], wish: null, lastPlanAt: sim.time - DAY_SECONDS, heated: true, tools: 0, wellNear: new Map(),
     refresh: () => review(sim, economy),
     update(dt) {
       cropClock += dt;
@@ -49,6 +51,7 @@ export function createEconomy(sim) {
         growCrops(sim, cropClock);
         burnHearth(sim, economy, cropClock);
         spoil(sim, cropClock);
+        economy.tools = clamp(economy.tools - cropClock / DAY_SECONDS);
         cropClock = 0;
       }
       reviewIn -= dt;
@@ -57,10 +60,10 @@ export function createEconomy(sim) {
         review(sim, economy);
       }
     },
-    workersOn: (key, except = null) => sim.citizens.reduce((n, c) => n + (c !== except && c.alive && c.task && keyOf(c.task.action, c.task.params) === key ? 1 : 0), 0),
-    serialize: () => ({ lastPlanAt: economy.lastPlanAt, wish: economy.wish }),
+    workersOn: (key, except = null) => sim.citizens.reduce((n, c) => n + (c !== except && c.alive && c.task && keyOf(c.task.kind, c.task.params) === key ? 1 : 0), 0),
+    serialize: () => ({ tools: economy.tools, heated: economy.heated, lastPlanAt: economy.lastPlanAt, wish: economy.wish }),
     hydrate(saved) {
-      if (saved) Object.assign(economy, { lastPlanAt: saved.lastPlanAt, wish: saved.wish });
+      if (saved) Object.assign(economy, { lastPlanAt: saved.lastPlanAt, wish: saved.wish, tools: saved.tools ?? 0, heated: saved.heated ?? true });
     },
   };
   return economy;
@@ -73,6 +76,7 @@ function growCrops(sim, dt) {
   const growth = sim.climate.growth();
   for (const farm of farms) {
     const crop = (farm.crop ??= { stage: 0, tended: 0 });
+    if (farm.fire > 0) continue;
     crop.tended = clamp(crop.tended - dt / (DAY_SECONDS * TENDED_DAYS));
     if (crop.stage <= 0 || crop.stage >= 1) continue;
     const watered = wells.some((well) => Math.hypot(well.x - farm.x, well.y - farm.y) < 22) ? 1.25 : 1;
@@ -119,7 +123,7 @@ function review(sim, economy) {
   economy.foodDays = food / (pop * FOOD_PER_DAY);
   const plenty = economy.foodDays / FOOD_TARGET_DAYS[climate.season];
   const hunger = clamp(1.15 - plenty);
-  const routine = plenty < 2.2 ? ROUTINE : 0;
+  const routine = plenty < 1.5 ? ROUTINE : 0;
   const dire = economy.foodDays < 0.8;
   const jobs = [];
   const add = (action, work, urgency, slots, extra = {}) => urgency > 0.02 && slots > 0 && jobs.push({ action, work, urgency, slots, ...extra });
@@ -146,12 +150,12 @@ function review(sim, economy) {
   for (const site of sites) {
     const missing = missingFor(sim, site);
     for (const item of Object.keys(missing)) siteNeeds[item] = (siteNeeds[item] ?? 0) + missing[item];
-    add({ action: "help_build", site: site.id }, "building", 0.78, Math.min(5, 2 + Math.floor(pop / 7)), { at: site });
+    add({ action: "help_build", site: site.id }, "building", site.damaged ? (BUILDINGS[site.kind].beds ? 1 : 0.88) : 0.78, Math.min(5, 2 + Math.floor(pop / 7)), { at: site });
   }
 
   economy.wish = wish(sim, pop, sites);
   const cost = economy.wish ? BUILDINGS[economy.wish].cost : {};
-  const woodTarget = 10 + pop * (climate.season === "autumn" || climate.season === "winter" ? 1.5 : 0.7) + siteNeeds.wood + (cost.wood ?? 0);
+  const woodTarget = 10 + pop * (climate.season === "autumn" || climate.season === "winter" ? 2.2 : 0.7) + siteNeeds.wood + (cost.wood ?? 0);
   const stoneTarget = 6 + siteNeeds.stone + (cost.stone ?? 0);
   const woodGap = gapFor(stock.get("wood"), woodTarget);
   const stoneGap = gapFor(stock.get("stone"), stoneTarget);

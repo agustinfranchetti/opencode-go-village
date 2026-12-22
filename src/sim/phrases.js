@@ -1,0 +1,338 @@
+import { joinWords, theName } from "./grammar.js";
+
+const CHAT = {
+  es: {
+    greet: {
+      open: ["¡{b}! Qué bueno verte por acá.", "Buenas, {b}. ¿Cómo va el día?", "¡Ey, {b}! Justo pensaba en vos."],
+      reply: ["Acá andamos, {a}. ¿Y vos?", "Mejor ahora que hay con quién hablar.", "Con mil cosas, pero bien."],
+      close: ["Nos vemos en la fogata.", "Bueno, sigo con lo mío. ¡Cuidate!", "Pasá por casa cuando quieras."],
+    },
+    hunger: {
+      open: ["Queda poca comida en el almacén, {b}.", "¿Viste el almacén? Está casi vacío."],
+      reply: ["Lo vi. Mañana salgo temprano por bayas.", "Si cada cual trae algo, alcanzamos.", "En el lago todavía hay peces. Vamos."],
+      close: ["Nadie va a pasar hambre mientras yo pueda moverme.", "Trato hecho. Manos a la obra."],
+    },
+    plenty: {
+      open: ["Hacía mucho que no veía el almacén tan lleno.", "Con lo que juntamos podríamos hacer un banquete."],
+      reply: ["Nos lo ganamos trabajando.", "Propongo guiso para todos.", "Mejor guardar un poco. El invierno no avisa."],
+      close: ["Da gusto vivir así.", "Esta noche brindo por eso."],
+    },
+    winter: {
+      open: ["Se siente el invierno en los huesos.", "Con este frío la tierra no da nada."],
+      reply: ["Por eso guardamos trigo en otoño.", "Acercate al fuego, que alcanza para todos.", "Falta menos para la primavera."],
+      close: ["En compañía se pasa mejor.", "Abrigate bien, {b}."],
+    },
+    rain: {
+      open: ["¡Qué manera de llover!", "Esta lluvia les viene bien a los cultivos."],
+      reply: ["Me encanta el olor de la tierra mojada.", "Yo solo pienso en mis botas.", "Si sigue así, el lago nos entra en casa."],
+      close: ["Me voy a poner bajo techo.", "Que al menos llene el pozo."],
+    },
+    work: {
+      open: ["Hoy me duelen los brazos de tanto trabajar.", "¿En qué andás hoy, {b}?", "Si me das una mano, terminamos antes."],
+      reply: ["El trabajo pesa menos con compañía.", "Vos hacés que parezca fácil.", "Contá conmigo."],
+      close: ["Mañana seguimos.", "Al final del día, esto es nuestro."],
+    },
+    building: {
+      open: ["¿Viste cómo avanza la obra? Qué ganas de ver {building} en pie.", "Cada día este lugar se parece más a un pueblo."],
+      reply: ["Falta madera, pero vamos bien.", "Yo puse un par de clavos. Se nota, ¿no?", "Cuando esté listo hay que celebrarlo."],
+      close: ["Nuestros nietos van a hablar de esto.", "Voy a ver si necesitan manos."],
+    },
+    wolf: {
+      open: ["Anoche escuché lobos muy cerca.", "Hay huellas grandes cerca del bosque, {b}."],
+      reply: ["No salgas a solas después del atardecer.", "Deberíamos levantar una torre.", "Que vengan. Acá hay antorchas."],
+      close: ["Mantené los ojos abiertos.", "Voy a trabar bien la puerta."],
+    },
+    gossip: {
+      open: ["¿Qué opinás de {c}?", "No le cuentes a nadie, pero {c} anda con algo raro."],
+      reply: ["A mí {c} me cae bien.", "Cada cual con sus cosas.", "¡No me digas! Contame más."],
+      close: ["Esto queda entre nosotros.", "En un pueblo chico todo se sabe."],
+    },
+    god: {
+      open: ["¿Vos también lo viste? Eso no era de este mundo.", "Dicen que un dios nos observa, {b}.", "Desde aquel día miro el cielo todo el tiempo."],
+      reply: ["Yo no sé si agradecer o esconderme.", "Si es un dios, que nos ayude con la cosecha.", "Lo que vi me cambió la vida.", "Yo creo lo que ven mis ojos. Y lo vi."],
+      close: ["Habrá que hablarle con respeto.", "Que nos mire con buenos ojos."],
+    },
+    grief: {
+      open: ["Todavía no me acostumbro a estar sin {c}.", "Hoy pasé por la tumba de {c}."],
+      reply: ["Yo también lo siento cada mañana.", "Hay que recordar lo bueno.", "Vení. No tenés que cargarlo a solas."],
+      close: ["Gracias por escuchar.", "Encendamos algo en su memoria."],
+    },
+    love: {
+      open: ["Con vos cerca el día se hace corto, {b}.", "Te guardé la parte más rica del guiso.", "¿Miramos las estrellas esta noche?"],
+      reply: ["Me hacés sonreír sin esfuerzo.", "Siempre sabés qué decir.", "No cambiaría este lugar por nada si estás vos."],
+      close: ["Nos vemos en casa.", "No tardes, ¿sí?"],
+    },
+    dream: {
+      open: ["Soñé que este pueblo llegaba hasta la colina.", "¿Alguna vez pensaste qué hay más allá del bosque?", "Si pudieras construir cualquier cosa, ¿qué sería?"],
+      reply: ["Una taberna enorme, sin dudas.", "Un lugar donde los chicos aprendan.", "Yo ya tengo lo que quiero: tierra, fuego y gente.", "Me iría hasta la playa, solo por mirar."],
+      close: ["Algún día, {b}. Algún día.", "Soñar no cuesta madera."],
+    },
+    night: {
+      open: ["Qué linda está la noche junto al fuego.", "En mi infancia me contaban historias en noches así.", "Mirá cómo suben las chispas."],
+      reply: ["Contá una de esas historias.", "Me quedaría acá hasta el amanecer.", "El fuego hace buena compañía."],
+      close: ["Se me cierran los ojos. Buenas noches.", "Un ratito más y a dormir."],
+    },
+    friction: {
+      open: ["Siempre dejás el trabajo a medias, {b}.", "¿Otra vez vos? Hoy no tengo paciencia.", "Alguien se llevó mis herramientas. ¿Te suena?"],
+      reply: ["Hablá por vos. Yo no paré en todo el día.", "Si tenés un problema, decímelo de frente.", "No empieces, {a}."],
+      close: ["Mejor lo dejamos acá.", "Con vos no se puede hablar.", "Está bien. Fue un día largo."],
+    },
+    teach: {
+      open: ["Mirá bien mis manos, {b}. Esto se hace así.", "Te muestro un truco sobre {work}."],
+      reply: ["A ver si lo hago bien.", "¡Ahora entiendo!", "¿Y si lo hago al revés?"],
+      close: ["Practicá y en unos días me superás.", "Eso es. Ya casi te sale."],
+    },
+    court: {
+      open: ["Pasaba por acá, {b}. Bueno, no. Vine a verte.", "Te traje algo. No es mucho.", "¿Caminamos un rato, {b}?"],
+      reply: ["No me lo esperaba. Quedate un rato.", "Tenés la cara colorada.", "Hablás distinto cuando no hay nadie."],
+      close: ["Mañana vuelvo a pasar. Por si acaso.", "Me quedé pensando en lo que dijiste."],
+    },
+    peace: {
+      open: ["{b}, no quiero que sigamos así.", "Vengo a pedirte perdón. Me costó llegar hasta acá.", "¿Podemos hablar sin gritar, {b}?"],
+      reply: ["Yo también dije cosas de más.", "Me dolió. Pero me alegra que vengas.", "No sé si puedo olvidarlo tan rápido."],
+      close: ["Empecemos de nuevo.", "Un paso a la vez."],
+    },
+    fever: {
+      open: ["Hay fiebre en el pueblo, {b}. ¿Vos cómo te sentís?", "No te acerques mucho. Puede ser contagioso."],
+      reply: ["Alguien tiene que quedarse al lado de la cama.", "Hay que hervir el agua. Eso decía mi abuela."],
+      close: ["Que pase pronto.", "Avisame si te sube la temperatura."],
+    },
+    blaze: {
+      open: ["Todavía huelo el humo, {b}.", "Bastó una chispa. Una sola."],
+      reply: ["Si no fuera por los baldes, no quedaba nada.", "Hay que tener agua cerca de cada casa."],
+      close: ["Esta noche reviso el fogón dos veces.", "Lo volvemos a levantar."],
+    },
+  },
+  en: {
+    greet: {
+      open: ["{b}! Good to see you around.", "Hello, {b}. How is your day going?", "Hey, {b}! I was just thinking of you."],
+      reply: ["Getting by, {a}. And you?", "Better now that there is someone to talk to.", "A thousand things to do, but fine."],
+      close: ["See you at the campfire.", "Well, back to it. Take care!", "Come by my place whenever you like."],
+    },
+    hunger: {
+      open: ["There is little food left in the storehouse, {b}.", "Have you seen the storehouse? It is almost empty."],
+      reply: ["I saw it. I will go for berries early tomorrow.", "If everyone brings something, we will manage.", "There are still fish in the lake. Come on."],
+      close: ["Nobody goes hungry while I can still walk.", "Deal. Let us get to work."],
+    },
+    plenty: {
+      open: ["I have not seen the storehouse this full in ages.", "With what we gathered we could hold a feast."],
+      reply: ["We earned it.", "I vote for stew for everyone.", "Better save some. Winter gives no warning."],
+      close: ["This is how life should be.", "I will drink to that tonight."],
+    },
+    winter: {
+      open: ["You can feel winter in your bones.", "In this cold the land gives nothing."],
+      reply: ["That is why we stored wheat in autumn.", "Come closer to the fire, there is room for two.", "Spring is a little closer every day."],
+      close: ["It is easier together.", "Keep warm, {b}."],
+    },
+    rain: {
+      open: ["Look at it pour!", "This rain is good for the crops."],
+      reply: ["I love the smell of wet earth.", "All I can think of is my boots.", "Any more and the lake moves in with us."],
+      close: ["I am going under a roof.", "At least it fills the well."],
+    },
+    work: {
+      open: ["My arms ache from all this work.", "What are you up to today, {b}?", "Give me a hand and we will finish sooner."],
+      reply: ["Work weighs less in company.", "You make it look easy.", "Count on me."],
+      close: ["We carry on tomorrow.", "At the end of the day, all this is ours."],
+    },
+    building: {
+      open: ["Have you seen the building site? I cannot wait to see {building} standing.", "Every day this place looks more like a village."],
+      reply: ["We need more wood, but it is going well.", "I put in a couple of nails. You can tell, right?", "When it is done we have to celebrate."],
+      close: ["Our grandchildren will talk about this.", "I will see if they need hands."],
+    },
+    wolf: {
+      open: ["I heard wolves very close last night.", "There are big tracks near the forest, {b}."],
+      reply: ["Do not go out alone after dusk.", "We should raise a tower.", "Let them come. We have torches."],
+      close: ["Keep your eyes open.", "I am going to bar the door."],
+    },
+    gossip: {
+      open: ["What do you make of {c}?", "Do not tell anyone, but {c} is up to something."],
+      reply: ["I like {c}.", "To each their own.", "You do not say! Tell me more."],
+      close: ["This stays between us.", "In a small village everything gets known."],
+    },
+    god: {
+      open: ["Did you see it too? That was not of this world.", "They say a god is watching us, {b}.", "Since that day I keep looking at the sky."],
+      reply: ["I do not know whether to give thanks or hide.", "If it is a god, let it help with the harvest.", "What I saw changed my life.", "I believe my eyes. And I saw it."],
+      close: ["We should speak to them with respect.", "May they look kindly on us."],
+    },
+    grief: {
+      open: ["I am still not used to being without {c}.", "I walked past {c}'s grave today."],
+      reply: ["I feel it every morning too.", "We have to remember the good things.", "Come here. You do not have to carry it alone."],
+      close: ["Thank you for listening.", "Let us light something in their memory."],
+    },
+    love: {
+      open: ["The day is short with you near, {b}.", "I saved you the best part of the stew.", "Shall we watch the stars tonight?"],
+      reply: ["You make me smile without trying.", "You always know what to say.", "I would not trade this place for anything if you are here."],
+      close: ["See you at home.", "Do not be long, all right?"],
+    },
+    dream: {
+      open: ["I dreamed this village reached all the way to the hill.", "Have you ever wondered what lies beyond the forest?", "If you could build anything, what would it be?"],
+      reply: ["A huge tavern, no doubt.", "A place where children can learn.", "I already have what I want: land, fire and people.", "I would go to the beach, just to look."],
+      close: ["Someday, {b}. Someday.", "Dreaming costs no wood."],
+    },
+    night: {
+      open: ["What a lovely night by the fire.", "They told me stories on nights like this when I was small.", "Look at the sparks rising."],
+      reply: ["Tell me one of those stories.", "I could stay here until dawn.", "Fire is good company."],
+      close: ["My eyes are closing. Good night.", "A little longer and then to bed."],
+    },
+    friction: {
+      open: ["You always leave the work half done, {b}.", "You again? I have no patience today.", "Someone took my tools. Ring a bell?"],
+      reply: ["Speak for yourself. I have not stopped all day.", "If you have a problem, say it to my face.", "Do not start, {a}."],
+      close: ["Let us leave it there.", "There is no talking to you.", "Fine. It was a long day for both of us."],
+    },
+    teach: {
+      open: ["Watch my hands closely, {b}. This is how it is done.", "Let me show you a trick about {work}."],
+      reply: ["Let me see if I get it right.", "Now I understand!", "What if I do it the other way round?"],
+      close: ["Practise and in a few days you will beat me.", "That is it. You almost have it."],
+    },
+    court: {
+      open: ["I was just passing by, {b}. Well, no. I came to see you.", "I brought you something. It is not much.", "Shall we walk for a while, {b}?"],
+      reply: ["I did not expect this. Stay a while.", "Your face is red.", "You talk differently when nobody is around."],
+      close: ["I will pass by again tomorrow. Just in case.", "I keep thinking about what you said."],
+    },
+    peace: {
+      open: ["{b}, I do not want us to go on like this.", "I came to say sorry. It took me a while to get here.", "Can we talk without shouting, {b}?"],
+      reply: ["I said too much as well.", "It hurt. But I am glad you came.", "I do not know if I can forget that fast."],
+      close: ["Let us start over.", "One step at a time."],
+    },
+    fever: {
+      open: ["There is fever in the village, {b}. How are you feeling?", "Do not come too close. It may be catching."],
+      reply: ["Someone has to stay by the bedside.", "Boil the water. That is what my grandmother said."],
+      close: ["Let it pass soon.", "Tell me if you start burning up."],
+    },
+    blaze: {
+      open: ["I can still smell the smoke, {b}.", "It took one spark. Just one."],
+      reply: ["Without the buckets there would be nothing left.", "We need water close to every house."],
+      close: ["I will check the hearth twice tonight.", "We will raise it again."],
+    },
+  },
+};
+
+const PLAYER = {
+  es: {
+    greetGod: ["Mi dios... no esperaba que me hablaras.", "Te escucho, y me tiemblan las manos.", "Este pueblo es tuyo, ser del cielo."],
+    greetFriend: ["¡Hola! Qué gusto verte de nuevo.", "¡Buenas! Sentate un rato si querés.", "Hola. Tu cara ya me resulta familiar."],
+    greetStranger: ["Hola. No te había visto por acá. ¿De dónde venís?", "Buenas. Soy {me}. ¿Y vos?", "Hola. No sos de acá, ¿no? Hay fuego y comida, si venís en paz."],
+    voice: ["¿Quién habla? ¿Sos vos, desde el cielo?", "Una voz... No estoy soñando, ¿verdad?", "Te oigo dentro de la cabeza. Decime qué querés de mí."],
+    terror: ["¡Por favor, no me hagas daño!", "Hago lo que digas, pero no me lastimes.", "No... no te acerques más, te lo ruego."],
+    hungry: ["Tengo {food}. No puedo pensar en otra cosa.", "Si tenés algo de comer, te lo agradecería de corazón."],
+    tired: ["Perdoná, estoy {energy}. Se me cierran los ojos."],
+    bleeding: ["La herida no para de sangrar.", "Me duele hasta respirar. No me dejes acá."],
+    fading: ["Ya estoy grande, y me canso de solo hablar.", "Quedate un rato. No me queda mucho."],
+    sick: ["Tengo fiebre. Mejor no te acerques mucho.", "Me arde la frente, pero gracias por preguntar."],
+    grieving: ["Extraño a {name}. Todavía miro la puerta.", "Desde que falta {name}, los días pesan."],
+    lonely: ["Gracias por hablarme. Hacía mucho que nadie lo hacía."],
+    how: ["Hoy siento {mood}. {detail}", "¿Yo? Con {mood}. {detail}"],
+    doing: ["Ahora mismo: {task}. Alguien tiene que hacerlo.", "Estaba con esto: {task}. ¿Querés ayudar?"],
+    idle: ["Nada en especial. Miraba cómo pasa el día.", "Pensaba qué hacer. ¿Se te ocurre algo?"],
+    who: ["Soy {me}, y tengo {age} años. {goal}.", "Me llamo {me}. Si me preguntás qué quiero, es esto: {goal}."],
+    thanks: ["No hay de qué. Acá nos cuidamos entre todos.", "A vos. De verdad."],
+    praise: ["Me vas a hacer sonrojar.", "Eso me alegra el día. Gracias."],
+    insult: ["Eso duele. ¿Qué te hice yo?", "Si viniste a insultar, seguí tu camino."],
+    insultGod: ["Perdoname si te ofendí. Decime cómo repararlo.", "¿Para esto baja un dios a la tierra?"],
+    threat: ["No quiero problemas. Con calma.", "Acá nadie te hizo nada."],
+    obey: ["Como digas. Voy ahora mismo.", "Si vos lo pedís, así será.", "Contá con eso."],
+    accept: ["Buena idea. Me pongo con eso.", "Está bien, puedo hacerlo.", "Dale, no me cuesta nada."],
+    refuse: ["Ahora no puedo. Quizás más tarde.", "No recibo órdenes de alguien que apenas conozco.", "Lo voy a pensar, pero no prometo nada."],
+    bargain: ["Lo hago si después me ayudás con el almacén.", "Primero necesito algo de comer. Después, lo que quieras."],
+    cannot: ["Me gustaría, pero no puedo: {reason}."],
+    follow: ["Te sigo. ¿A dónde vamos?", "Voy atrás tuyo."],
+    stop: ["Está bien, me quedo por acá.", "Entendido. Vuelvo a lo mío."],
+    godYes: ["Si no sos un dios, no sé qué nombre ponerte.", "Vi lo que podés hacer. Eso basta."],
+    godNo: ["¿Un dios? Tenés las botas llenas de barro.", "Los dioses no caminan entre las gallinas... ¿o sí?"],
+    believe: ["Siento fe, y también un poco de miedo."],
+    love: ["Eso es muy dulce de tu parte.", "Yo también te aprecio, de una manera extraña."],
+    village: ["Somos {count}. {stock}", "El pueblo crece poco a poco. {stock}"],
+    food: ["{stock}"],
+    weather: ["Hoy está {weather}. Es {season}.", "¿El cielo? {weather}. Típico de {season}."],
+    relations: ["Me llevo bien con {friend}. Es de fiar.", "{friend} es la persona con la que más hablo."],
+    noRelations: ["Todavía estoy conociendo a los demás."],
+    question: ["Buena pregunta. Dejame pensarla mientras trabajo.", "No lo sé. Acá se aprende mirando.", "¿Vos qué pensás?"],
+    questionGod: ["¿Un dios me pregunta a mí? No sé si tengo la respuesta.", "Vos deberías saberlo mejor que yo."],
+    other: ["Mmm. Lo voy a recordar.", "Eso me da que pensar.", "Interesante. Nadie habla así por acá.", "Te escucho. Seguí."],
+    otherGod: ["Voy a guardar tus palabras en el corazón.", "Se lo voy a contar a los demás. Tienen que saberlo.", "Voy a hacer lo posible por entender lo que me decís."],
+    askFood: ["Y si podés, hacé que no nos falte comida."],
+    plentyStock: ["El almacén está lleno, por suerte."],
+    lowStock: ["Queda poca comida. Eso me preocupa."],
+    greetPasserby: ["¡Buenas!", "Hola, qué tal.", "¡Ey! ¿Todo bien?"],
+    greetPasserbyGod: ["¡Bendito seas!", "Gracias por cuidarnos.", "Mi dios..."],
+    bless: ["Gracias... siento calor en el pecho.", "Nunca había sentido tanta paz."],
+    comfort: ["Gracias. Lo necesitaba.", "Es bueno saber que a alguien le importa."],
+    gift: ["¿Para mí? ¡Gracias por {item}!", "{item}... No lo voy a olvidar."],
+    hurt: ["¡Ay! ¿Por qué?", "¡Basta, por favor!"],
+    helped: ["¡Gracias por la mano!", "Con ayuda así terminamos hoy."],
+    danced: ["¡Vamos, a bailar!", "¡Esto es lo que hacía falta!"],
+    shouted: ["¿Qué fue eso?", "¡Te oímos!"],
+    awake: ["¿Eh? Estaba durmiendo... Decime.", "¿Quién...? Ah. Te escucho.", "Mmm... ya me levanto.", "Qué susto. Estaba en lo mejor del sueño.", "Pará, que abro un ojo. Listo."],
+  },
+  en: {
+    greetGod: ["My god... I did not expect you to speak to me.", "I hear you, and my hands are shaking.", "Welcome to our village, being of the sky."],
+    greetFriend: ["Hello! So good to see you again.", "Hey there! Sit a while if you like.", "Hello. Your face is familiar by now."],
+    greetStranger: ["Hello. I have not seen you around. Where do you come from?", "Good day. I am {me}. And you?", "Hello, stranger. We have fire and food, if you come in peace."],
+    voice: ["Who is speaking? Is it you, the one in the sky?", "A voice... I am not dreaming, am I?", "I hear you inside my head. Tell me what you want of me."],
+    terror: ["Please, do not hurt me!", "I will do as you say, just do not harm me.", "No... please, come no closer."],
+    hungry: ["I am {food}. I cannot think of anything else.", "If you have anything to eat, I would be grateful."],
+    tired: ["Forgive me, I am {energy}. My eyes are closing."],
+    bleeding: ["The wound will not stop bleeding.", "It hurts even to breathe. Do not leave me here."],
+    fading: ["I am old, and even talking tires me.", "Stay a while. I do not have long."],
+    sick: ["I have a fever. Better not come too close.", "My head is burning, but thank you for asking."],
+    grieving: ["I miss {name}. I still look at the door.", "The days are heavy since {name} has been gone."],
+    lonely: ["Thank you for talking to me. Nobody had in a long while."],
+    how: ["Today I feel {mood}. {detail}", "Me? {mood}. {detail}"],
+    doing: ["Right now: {task}. Someone has to do it.", "I was busy with this: {task}. Want to help?"],
+    idle: ["Nothing special. I was watching the day go by.", "I was wondering what to do. Any ideas?"],
+    who: ["I am {me}, {age} years old. {goal}.", "My name is {me}. If you ask what I want, it is this: {goal}."],
+    thanks: ["You are welcome. We look after each other here.", "No, thank you. Truly."],
+    praise: ["You will make me blush.", "That makes my day. Thank you."],
+    insult: ["That hurts. What did I do to you?", "If you came to insult people, keep walking."],
+    insultGod: ["Forgive me if I offended you. Tell me how to make it right.", "Is this what a god comes down to earth for?"],
+    threat: ["I want no trouble. Easy now.", "Nobody here did anything to you."],
+    obey: ["As you say. I will go right now.", "If you ask it, so it will be.", "Count on it."],
+    accept: ["Good idea. I will get to it.", "All right, I can do that.", "Sure, it costs me nothing."],
+    refuse: ["Not now. Maybe later.", "I do not take orders from someone I barely know.", "I will think about it, but I promise nothing."],
+    bargain: ["I will, if you help me with the storehouse afterwards.", "First I need something to eat. Then, whatever you want."],
+    cannot: ["I would like to, but I cannot: {reason}."],
+    follow: ["I am with you. Where are we going?", "Right behind you."],
+    stop: ["All right, I will stay around here.", "Understood. Back to my own things."],
+    godYes: ["If you are not a god, I do not know what to call you.", "I saw what you can do. That is enough."],
+    godNo: ["A god? Your boots are covered in mud.", "Gods do not walk among chickens... do they?"],
+    believe: ["I feel faith, and a little fear too."],
+    love: ["That is very sweet of you.", "I am fond of you too, in a strange way."],
+    village: ["There are {count} of us. {stock}", "The village grows little by little. {stock}"],
+    food: ["{stock}"],
+    weather: ["Today it is {weather}. It is {season}.", "The sky? {weather}. Typical of {season}."],
+    relations: ["I get along with {friend}. You can trust them.", "{friend} is the person I talk to the most."],
+    noRelations: ["I am still getting to know the others."],
+    question: ["Good question. Let me think about it while I work.", "I do not know. Here you learn by watching.", "What do you think?"],
+    questionGod: ["A god is asking me? I am not sure I have the answer.", "You should know better than I do."],
+    other: ["Hm. I will remember that.", "That gives me something to think about.", "Interesting. Nobody talks like that here.", "I am listening. Go on."],
+    otherGod: ["I will keep your words in my heart.", "I will tell the others. They have to know.", "I will do my best to understand what you tell me."],
+    askFood: ["And if you can, let us never run out of food."],
+    plentyStock: ["The storehouse is full, luckily."],
+    lowStock: ["There is little food left. That worries me."],
+    greetPasserby: ["Good day!", "Hello there.", "Hey! All well?"],
+    greetPasserbyGod: ["Blessed be you!", "Thank you for watching over us.", "My god..."],
+    bless: ["Thank you... I feel warmth in my chest.", "I have never felt such peace."],
+    comfort: ["Thank you. I needed that.", "It is good to know someone cares."],
+    gift: ["For me? Thank you for the {item}!", "{item}... I will not forget this."],
+    hurt: ["Ow! Why?", "Stop, please!"],
+    helped: ["Thanks for the hand!", "With help like this we finish today."],
+    danced: ["Come on, let us dance!", "This is just what we needed!"],
+    shouted: ["What was that?", "We hear you!"],
+    awake: ["Huh? I was asleep... Tell me.", "Who...? Oh. I am listening.", "Mmm... I am getting up.", "You scared me. It was a good dream.", "Wait, let me open one eye. There."],
+  },
+};
+
+const lang = (language) => (language === "en" ? "en" : "es");
+const fill = (text, vars) => joinWords(text.replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? ""));
+
+export const TOPICS = Object.keys(CHAT.es);
+
+export function chatLine(rng, language, topic, part, vars, used = []) {
+  const lines = CHAT[lang(language)][topic][part];
+  const fresh = lines.filter((line) => !used.includes(line));
+  const line = rng.pick(fresh.length ? fresh : lines);
+  used.push(line);
+  return fill(line, vars.building ? { ...vars, building: theName(language, vars.building) } : vars);
+}
+
+export const playerLine = (rng, language, key, vars = {}) => fill(rng.pick(PLAYER[lang(language)][key]), vars);

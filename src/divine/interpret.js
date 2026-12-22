@@ -1,0 +1,840 @@
+import { ANIMAL_KINDS, ITEMS } from "../shared/content.js";
+import { hashSeed } from "../shared/rng.js";
+import { cleanSpeech } from "../mind/parse.js";
+import {
+  fold, findNumbers, findWords, firstWord, glueNumbers, isPlural, numberBefore, ANIMAL_UNKNOWN, BUILDING_WORDS, HOUR_WORDS, ITEM_WORDS, LAW_WORDS, NEED_WORDS,
+  NODE_WORDS, PLACE_WORDS, SEASON_WORDS, SPECIES_WORDS, WEATHER_WORDS,
+} from "./lexicon.js";
+import { suited } from "../sim/fate/bonds.js";
+import { buildingCentre, compassPoint, landmark, livingCitizens, matchCitizens, resolveBuilding, resolveCitizens } from "./resolve.js";
+import { DECREES, withoutReasons } from "./decrees.js";
+import { IDIOMS, suggest } from "./idioms.js";
+import { contradicts, isPleaAgainstFire, isPleaForHealth, soundsUnasked, stanceOf, wantsNobodyLeft, wantsNoneLeft, withoutExceptions } from "./intent.js";
+import { isHarmful } from "./harm.js";
+import { WISHES, wonders } from "./wishes.js";
+import { readOrder } from "./orders.js";
+import { lawEffectOf } from "./powers.js";
+import { canRead, readWish } from "./reader.js";
+import { correct, expand } from "./spelling.js";
+import { readVigil } from "./vigil.js";
+import {
+  W, CREATE, KILL, DESTROY, NO_MORE, STOP, REVIVE, LIGHTNING, METEOR, HEAL, FINISH, FEED, BLESS, CURSE, LOVE, FRIEND, HATE, SUSURRO, DECIR, OMEN, LAW,
+  NOBODY_MAY, REPEAL, RENAME, MOVE, SEND, PEOPLE, NAMING, DRY, FLOOD, UP, DOWN, GROUND, PEAK, LAKE, HERE, EVERY, NEGATED, GOOD_STATE, BAD_STATE,
+  SURPRISE, GREETING, VERBISH, dayTime, splitSentences, AGAIN, hasNoun, isSky, isSpeech, splitClauses, readSelection, selectionPoint, xy, takePlace, isGroup,
+  groupMatch, SUPERLATIVES, targetsOf, each, durationOf, countFor, sizeOf, defaultWild,
+} from "./grammar.js";
+import { noteFor } from "./notes.js";
+
+function afterMatch(ctx, regex) {
+  const m = ctx.text.match(regex);
+  return m ? ctx.original.slice(m.index + m[0].length) : ctx.original;
+}
+
+const trimSpeech = (s) => cleanSpeech(s.replace(/^[\s,:;-]*(?:(?:que|that|to|de que|diciendo|saying)(?![\p{L}])[\s,:]*)?/iu, "").trim(), 380) || s.trim();
+
+function wordsAfterPeople(ctx, last = ctx.people[0]) {
+  const group = groupMatch(ctx.masked);
+  const end = last ? last.end : group ? group.index + group[0].length : 0;
+  return ctx.original.slice(end);
+}
+
+const toYou = (text) => text.replace(/^(?:al o[ií]do|en secreto)\s*(?:y\s+)?(?:decile\s+)?(?:que\s+)?/iu, "").replace(/^(?:la|lo|los|las|le|les) (amo|quiero|adoro|extra[ñn]o|perdono|odio|cuido|protejo|estoy|voy|doy|agradezco|pido|deseo)(?![\p{L}])/iu, (_, verb) => `Te ${verb.toLowerCase()}`).replace(/^i (love|miss|forgive|hate|see|trust) (?:him|her|them)(?![\p{L}])/iu, "I $1 you");
+
+function speech(ctx) {
+  const { masked, quotes, sim, language } = ctx;
+  const whisper = SUSURRO.test(masked);
+  const say = DECIR.test(masked);
+  const omen = OMEN.test(masked);
+  if (!whisper && !say && !omen) return null;
+  if (omen && !ctx.people.length) {
+    const m = masked.match(OMEN);
+    let text = quotes[0] ?? trimSpeech(ctx.original.slice(m.index + m[0].length).replace(/^\s*(?:a todos|al pueblo|a la gente|to everyone|to all)/i, ""));
+    if (fold(text).replace(/[^a-z]/g, "").length < 3) text = language === "en" ? "Something is coming. Be ready." : "Algo se acerca. Estén preparados.";
+    return [{ power: "omen", text }];
+  }
+  const addressed = [];
+  const crowd = groupMatch(masked);
+  for (const p of crowd && crowd.index < (ctx.people[0]?.index ?? 0) ? [] : ctx.people) {
+    if (addressed.length && !/^[\s,]*(?:y|e|and)?(?: a)?\s*$/.test(masked.slice(addressed[addressed.length - 1].end, p.index))) break;
+    addressed.push(p);
+  }
+  const target = targetsOf({ ...ctx, people: addressed });
+  if (!target && !whisper) return null;
+  if (!target) return { missing: "who" };
+  const believe = masked.match(W("creer|creyera|la idea de|en la cabeza|believe|think"));
+  const lastHeard = addressed[addressed.length - 1]?.end ?? 0;
+  const tail = believe ? ctx.original.slice(Math.max(lastHeard, believe.index + believe[0].length)) : addressed.length || isGroup(masked) ? wordsAfterPeople(ctx, addressed[addressed.length - 1] ?? null) : afterMatch(ctx, whisper ? SUSURRO : DECIR);
+  const text = quotes[0] ?? toYou(trimSpeech(tail));
+  if (!whisper && !quotes.length) {
+    const subject = sim.citizens.find((c) => c.id === (Array.isArray(target.ref) ? target.ref[0] : target.ref));
+    const order = readOrder(sim, text, { subject });
+    if (order) return each(target.ref).map((citizen) => ({ power: "command", citizen, action: order }));
+  }
+  if (!text || fold(text).replace(/[^a-z]/g, "").length < 2) return { missing: "text" };
+  if (target.group && target.ref === "all" && !whisper) return [{ power: "omen", text }];
+  return each(target.ref).map((citizen) => ({ power: "whisper", citizen, text }));
+}
+
+function endedLaw(sim, text) {
+  const topic = lawEffectOf(text) ? null : firstWord(LAW_WORDS, fold(text));
+  return topic && sim.society.laws.find((law) => law.effect === topic);
+}
+
+function law(ctx) {
+  const { masked, sim } = ctx;
+  if (REPEAL.test(masked) || (W("permit\\w*|allow\\w*|legaliz\\w*").test(masked) && firstWord(LAW_WORDS, masked))) {
+    if (W("todas las leyes|las leyes|all laws|all the laws|every law").test(masked)) return [{ power: "repeal", law: "all" }];
+    const effect = firstWord(LAW_WORDS, masked);
+    const known = effect && sim.society.laws.find((l) => l.effect === effect);
+    const verb = masked.match(REPEAL);
+    const label = known?.id ?? ctx.quotes[0] ?? (effect || trimSpeech(ctx.original.slice(verb ? verb.index + verb[0].length : 0)).replace(/^(?:la |el )?(?:ley|law)(?: de| del| sobre| que| about| on)?\s*/i, ""));
+    return [{ power: "repeal", law: label || undefined }];
+  }
+  if (!LAW.test(masked) && !NOBODY_MAY.test(masked)) return null;
+  if (ctx.people.length && !/(?<![a-z])(?:ley|law|decret\w*)(?![a-z])/.test(masked)) return null;
+  let text = ctx.quotes[0] ?? ctx.original.trim()
+    .replace(/^(?:por favor|please)[\s,]*/i, "")
+    .replace(/^(?:quiero|propon[eé]|hac[eé](?:me)?|cre[aá]|pon[eé]|dict[aá]|promulg[aá]|make|create|pass|enact)\s+(?:una?|la|a|the)?\s*(?:nueva|new)?\s*(?:ley|law|decree|decreto)\s*(?:que diga|que|de que|para que|:|that says|that)?\s*/iu, "")
+    .replace(/^(?:nueva ley|new law|ley|law)\s*[:,]?\s*/i, "")
+    .replace(/^(?:decret\p{L}*|decree)\s+(?:que|that)?\s*/iu, "")
+    .trim();
+  text = text.replace(/^prohib[íi](?=\s)/iu, "Prohibido").replace(/^Prohibido (la|las|los)(?=\s)/iu, (_, article) => ({ la: "Queda prohibida la", las: "Quedan prohibidas las", los: "Quedan prohibidos los" })[article.toLowerCase()]).replace(/^(?:ban|forbid)\s+/i, "Forbidden: ");
+  const effect = lawEffectOf(text) ?? lawEffectOf(ctx.original);
+  if (text.length < 4 && !effect) return { missing: "text" };
+  const ended = endedLaw(sim, ctx.original);
+  if (ended && !effect) return [{ power: "repeal", law: ended.id }];
+  return [{ power: "law", text: text.charAt(0).toUpperCase() + text.slice(1), ...(effect && { effect }) }];
+}
+
+function strikes(ctx) {
+  const { masked, sim } = ctx;
+  const power = METEOR.test(masked) ? "meteor" : LIGHTNING.test(masked) ? "lightning" : null;
+  if (!power) return null;
+  if (power === "lightning" && firstWord(WEATHER_WORDS, masked) === "storm") return null;
+  const hit = masked.match(power === "meteor" ? METEOR : LIGHTNING);
+  const times = Math.min(8, countFor(masked, { index: hit.index, word: hit[0] }, { plural: 3 }));
+  const owner = firstWord(BUILDING_WORDS, masked) === "house" && ctx.people[0]?.citizen;
+  const home = owner && sim.world.buildings.get(owner.homeId);
+  if (home) return Array.from({ length: times }, () => ({ power, ...xy(buildingCentre(home)) }));
+  const place = takePlace(ctx);
+  if (ctx.people.length || isGroup(masked)) {
+    const target = targetsOf(ctx);
+    const ids = target.ref === "all" ? livingCitizens(sim).map((c) => c.id) : [target.ref].flat();
+    return ids.slice(0, 12).map((citizen) => ({ power, citizen }));
+  }
+  const species = findWords(SPECIES_WORDS, masked)[0];
+  if (species && species.id !== "fish") {
+    const prey = sim.wildlife.animals.filter((a) => a.kind === species.id).slice(0, isPlural(species.word) ? 6 : 1);
+    if (!prey.length) return { missing: "animal" };
+    return prey.map((a) => ({ power, target: a.id, ...xy(a) }));
+  }
+  let point = place.point;
+  if (!point) {
+    const building = findWords(BUILDING_WORDS, masked)[0];
+    const found = building && resolveBuilding(sim, building.id);
+    if (found) point = buildingCentre(found);
+  }
+  if (!point && /[a-z](?:lo|la|le|melo|sela|selo)(?![a-z])/.test(masked)) {
+    const target = targetsOf(ctx, { allowAll: false });
+    if (target) return each(target.ref).map((citizen) => ({ power, citizen }));
+  }
+  point ??= ctx.selection.point;
+  if (!point && (ctx.memory.people || ctx.selection.citizen) && W("este|esta|ese|him|her|this").test(masked)) return [{ power, citizen: targetsOf(ctx).ref }];
+  if (point && times === 1) return [{ power, ...xy(point) }];
+  if (point) return Array.from({ length: times }, (_, i) => ({ power, ...xy({ x: point.x + Math.cos(i * 2.4) * Math.sqrt(i) * 2.2, y: point.y + Math.sin(i * 2.4) * Math.sqrt(i) * 2.2 }) }));
+  const word = findWords(BUILDING_WORDS, masked)[0]?.word;
+  return { actions: Array.from({ length: times }, () => ({ power })), ...(word && { note: ["absent", { word }] }) };
+}
+
+function revive(ctx) {
+  if (!REVIVE.test(ctx.masked)) return null;
+  if (isGroup(ctx.masked) || W("muertos|the dead").test(ctx.masked)) return [{ power: "revive", citizen: "all" }];
+  if (ctx.people.length) return [targetsOf(ctx, { dead: true }).ref].flat().map((citizen) => ({ power: "revive", citizen }));
+  if (Array.isArray(ctx.memory.people)) return ctx.memory.people.map((citizen) => ({ power: "revive", citizen }));
+  const dead = ctx.selection.citizen?.alive === false ? ctx.selection.citizen.id : ctx.memory.people && typeof ctx.memory.people === "string" ? ctx.memory.people : undefined;
+  return [{ power: "revive", ...(dead && dead !== "all" && { citizen: dead }) }];
+}
+
+const BUILDERS = W("constru\\w*|edifi\\w*|build|building");
+
+function subjectOrder(ctx) {
+  const { sim, original, text, masked, people } = ctx;
+  const group = groupMatch(masked);
+  if (!people.length && !group) {
+    const spoken = /[a-z](?:lo|la|los|las) a [a-z]/.test(text) || W("que vaya|que haga|andate|make (?:him|her|them)").test(masked);
+    if (!spoken) return null;
+  }
+  const causative = SEND.test(masked) || DECIR.test(masked) || /^\s*§/.test(masked) || VERBISH.test(masked);
+  if (!causative) return null;
+  let end = 0;
+  const subjects = [];
+  if (group && (!people.length || group.index < people[0].index)) end = group.index + group[0].length;
+  else {
+    for (const p of people) {
+      if (subjects.length && !/^[\s,]*(?:y|e|and)?(?: a)?\s*$/.test(masked.slice(end, p.index))) break;
+      subjects.push(p.citizen);
+      end = p.end;
+    }
+  }
+  let tail = original.slice(end);
+  if (!people.length && !group) {
+    const cut = text.search(/(?<=(?:lo|la|los|las)) a |que (?=vaya|haga)|(?<=him|her|them) /);
+    tail = cut >= 0 ? original.slice(cut) : "";
+  }
+  const lead = text.slice(0, end);
+  if (/(?<![a-z])(?:que|make|let|have|obliga|ordena|manda|hace)/.test(lead) || /^\s*[,:]?\s*(?:a |anda|ve |go |vayan|que |to )/.test(fold(tail)) || !lead.replace(/§|\s|(?<![a-z])(?:y|a|e)(?![a-z])/g, "").length || VERBISH.test(fold(tail))) {
+    if (KILL.test(fold(tail)) && !/(?<![a-z])(?:lobo|oso|wolf|wolves|bear|ciervo|oveja|deer|sheep)/.test(fold(tail))) return null;
+    if (CREATE.test(lead) && W("dale|dales|darle|give|regala\\w*").test(lead)) return null;
+    const order = readOrder(sim, tail, { subject: subjects[0] });
+    if (!order && group && BUILDERS.test(fold(tail))) {
+      const [mason, ...rest] = [...livingCitizens(sim)].sort((a, b) => (b.skills?.building ?? 0) - (a.skills?.building ?? 0)).map((c) => c.id);
+      return [{ power: "command", citizen: mason, action: { action: "build", kind: "house" } }, ...(rest.length ? [{ power: "command", citizen: rest, action: { action: "gather", item: "wood" } }] : [])];
+    }
+    if (!order) return null;
+    if (order.action === "go" && MOVE.test(lead) && !SEND.test(lead)) return null;
+    const ref = group && !subjects.length ? targetsOf(ctx).ref : subjects.length ? subjects.map((s) => s.id) : targetsOf(ctx)?.ref;
+    if (!ref) return { missing: "who" };
+    return [ref].flat().map((citizen) => ({ power: "command", citizen, action: order }));
+  }
+  return null;
+}
+
+const FIGHT = W("pele\\w*|peg\\w*|agarren|trompadas|pinas|lucha\\w*|fight\\w*|punch\\w*|brawl");
+
+function bonds(ctx) {
+  const { masked, sim } = ctx;
+  const kind = LOVE.test(masked) ? "love" : FRIEND.test(masked) ? "friend" : HATE.test(masked) ? "hate" : null;
+  if (!kind) return null;
+  const inverted = ctx.stance === "spared";
+  let amount = { love: 1.4, friend: 0.8, hate: -1.4 }[kind];
+  if (inverted) amount = -amount * 0.7;
+  const love = kind === "love" && !inverted ? { love: true } : kind === "hate" && !inverted && FIGHT.test(masked) ? { fight: true } : {};
+  const ids = [...new Set(ctx.people.map((p) => p.citizen.id))];
+  const group = isGroup(masked);
+  if (ids.length >= 2) return ids.slice(1).map((b) => ({ power: "bond", a: ids[0], b, amount, ...love }));
+  const doer = ids.length === 1 && ctx.memory.fresh && !/(?<![a-z])que (?:se )?§/.test(masked) ? [ctx.memory.people].flat()[0] : null;
+  if (doer && doer !== "all" && doer !== ids[0]) return [{ power: "bond", a: doer, b: ids[0], amount, ...love }];
+  if (ids.length === 1 && group) return [{ power: "bond", a: "all", b: ids[0], amount }];
+  if (group) return [{ power: "bond", a: "all", b: "all", amount: amount * 0.6 }];
+  if (ids.length === 1 || ctx.selection.citizen || typeof ctx.memory.people === "string") {
+    const a = ids[0] ?? ctx.memory.people ?? ctx.selection.citizen.id;
+    if (a === "all") return [{ power: "bond", a: "all", b: "all", amount: amount * 0.6 }];
+    const me = sim.citizens.find((c) => c.id === a);
+    const other = Array.isArray(ctx.memory.people) || (ids.length && ctx.selection.citizen && ctx.selection.citizen.id !== a) ? ctx.selection.citizen : null;
+    if (other) return [{ power: "bond", a, b: other.id, amount, ...love }];
+    if (me && W("alguien|someone|somebody").test(masked)) {
+      const best = livingCitizens(sim).filter((c) => c.id !== a).sort((p, q) => (me.relations?.[q.id]?.affinity ?? 0) - (me.relations?.[p.id]?.affinity ?? 0))[0];
+      if (best) return [{ power: "bond", a, b: best.id, amount, ...love }];
+    }
+  }
+  if (Array.isArray(ctx.memory.people) && ctx.memory.people.length >= 2) return [{ power: "bond", a: ctx.memory.people[0], b: ctx.memory.people[1], amount, ...love }];
+  if (love.love) {
+    const [a, b] = likelyPair(sim, sim.citizen(ids[0] ?? ctx.selection.citizen?.id)) ?? [];
+    if (a) return { actions: [{ power: "bond", a: a.id, b: b.id, amount, ...love }], note: ["match", { a: a.name.split(" ")[0], b: b.name.split(" ")[0] }] };
+  }
+  return { missing: "pair" };
+}
+
+function likelyPair(sim, chosen) {
+  const free = livingCitizens(sim).filter((c) => !c.partnerId);
+  const pairs = (chosen ? [chosen] : free).flatMap((a) => free.filter((b) => b !== a && suited(a, b)).map((b) => [a, b]));
+  const warmth = ([a, b]) => (a.relations[b.id]?.affinity ?? 0) + (b.relations[a.id]?.affinity ?? 0);
+  return pairs.sort((p, q) => warmth(q) - warmth(p))[0] ?? null;
+}
+
+const BANISH = W("sac(?:a|ar|ame|alo|ala|anos)|ech(?:a|ar|alo|ala|en)|expuls\\w*|exili\\w*|desterr\\w*|destierr\\w*|alej\\w*|banish\\w*|exile\\w*|get rid of|kick out|remove");
+
+function banishing(ctx) {
+  const { masked, sim } = ctx;
+  if (!BANISH.test(masked) || !ctx.people.length || firstWord(ITEM_WORDS, masked) || firstWord(BUILDING_WORDS, masked) || findWords(NEED_WORDS, masked).length) return null;
+  const far = ["north", "south", "east", "west"].map((id) => compassPoint(sim, id)).sort((a, b) => Math.hypot(b.x - sim.world.center.x, b.y - sim.world.center.y) - Math.hypot(a.x - sim.world.center.x, a.y - sim.world.center.y))[0];
+  return [targetsOf(ctx).ref].flat().map((citizen) => ({ power: "move", citizen, ...xy(far) }));
+}
+
+function killing(ctx) {
+  const { masked, sim, selection } = ctx;
+  if (!KILL.test(masked) && !(DESTROY.test(masked) && ctx.people.length && !firstWord(BUILDING_WORDS, masked) && !firstWord(ITEM_WORDS, masked) && !findWords(NEED_WORDS, masked).length)) return null;
+  const species = findWords(SPECIES_WORDS, masked)[0];
+  if (species) return eraseAnimals(ctx, species);
+  if (firstWord(BUILDING_WORDS, masked) || firstWord(NODE_WORDS, masked)) return null;
+  if (findWords(NEED_WORDS, masked).length && !ctx.people.length) return null;
+  if (selection.animal && !ctx.people.length && !isGroup(masked)) return [{ power: "destroy", target: selection.animal.id }];
+  const crowd = !ctx.people.length && !isGroup(masked) && masked.match(PEOPLE);
+  const toll = crowd && numberBefore(masked, crowd.index);
+  if (toll > 0) return livingCitizens(sim).sort((a, b) => hashSeed(a.id) - hashSeed(b.id)).slice(0, Math.round(toll)).map((c) => ({ power: "kill", citizen: c.id }));
+  const target = targetsOf(ctx, { allowAll: false });
+  if (!target) return { missing: "who" };
+  if (target.ref === "all") return [{ power: "kill", citizen: "all" }];
+  const verb = masked.match(KILL)?.index ?? 0;
+  const victims = ctx.people.filter((p) => p.index > verb).map((p) => p.citizen.id);
+  if (Array.isArray(target.ref) && target.group) return [{ power: "kill", citizen: target.ref }];
+  if (Array.isArray(target.ref) && victims.length) return [...new Set(victims)].map((citizen) => ({ power: "kill", citizen }));
+  return [target.ref].flat().map((citizen) => ({ power: "kill", citizen }));
+}
+
+function eraseAnimals(ctx, species) {
+  const { masked } = ctx;
+  const n = numberBefore(masked, species.index);
+  const single = !isPlural(species.word) || species.word === "sheep" && /(?<![a-z])(?:a|the) $/.test(masked.slice(0, species.index));
+  const all = EVERY.test(masked) || NO_MORE.test(masked);
+  const count = n && n > 0 ? n : single && !NO_MORE.test(masked) ? 1 : undefined;
+  return [{ power: "destroy", target: species.id, ...(count && !(all && count === 1 && !single) && { count }), ...(W("para siempre|extingu\\w*|forever|extinct").test(masked) && { forever: true }) }];
+}
+
+const BURN = W("quem\\w*|incendi\\w*|fuego|llamas|ard(?:a|an|er)|burn\\w*|fire|ablaze|alight");
+
+const FELL = W("tal(?:a|ar|en|emos|alo|alos)|cort(?:a|ar|en|emos|alo|alos)|cut|chop|fell");
+
+function destruction(ctx) {
+  const { masked, sim, selection } = ctx;
+  const felling = FELL.test(masked) && firstWord(NODE_WORDS, masked) === "tree";
+  if (!felling && !DESTROY.test(masked) && !NO_MORE.test(masked) && !KILL.test(masked)) return null;
+  if (findWords(NEED_WORDS, masked).some((h) => h.id !== "mood" || !/^(?:humor)$/.test(h.word)) && !firstWord(BUILDING_WORDS, masked)) return null;
+  const species = findWords(SPECIES_WORDS, masked)[0];
+  if (species && species.id !== "fish") return eraseAnimals(ctx, species);
+  const nodeHit = findWords(NODE_WORDS, masked)[0];
+  const place = takePlace(ctx);
+  const building = findWords(BUILDING_WORDS, place.rest)[0] ?? (nodeHit ? null : findWords(BUILDING_WORDS, masked)[0]);
+  if (building && !NO_MORE.test(masked)) {
+    const owner = ctx.people[0]?.citizen;
+    const own = owner && building.id === "house" && sim.world.buildings.get(owner.homeId);
+    const fire = BURN.test(masked) ? { fire: true } : {};
+    if (own) return [{ power: "destroy", target: own.id, ...fire }];
+    const n = numberBefore(masked, building.index);
+    const list = [...sim.world.buildings.values()].filter((b) => b.kind === building.id);
+    if (!list.length) return { missing: "building", final: true };
+    if (isPlural(building.word) || W("every|each|cada").test(masked)) return [{ power: "destroy", target: building.id, count: n ?? list.length, ...fire }];
+    const near = place.point ?? sim.world.center;
+    const nearest = list.sort((a, b) => Math.hypot(a.x - near.x, a.y - near.y) - Math.hypot(b.x - near.x, b.y - near.y))[0];
+    return [{ power: "destroy", target: (selection.building?.kind === building.id ? selection.building : nearest).id, ...fire }];
+  }
+  if (W("todos los edificios|all buildings|all the buildings|everything|todo").test(masked) && !nodeHit && !firstWord(ITEM_WORDS, masked)) return [{ power: "destroy", target: "all_buildings", ...(BURN.test(masked) && { fire: true }) }];
+  if (!place.building && !nodeHit && DESTROY.test(masked) && !NO_MORE.test(masked) && /(?<![a-z])(?:(?:el|todo el|al) pueblo|(?:la|toda la|a la) aldea|the (?:whole |entire )?(?:village|town))(?![a-z])/.test(masked) && !ctx.people.length && !firstWord(ITEM_WORDS, masked)) return [{ power: "destroy", target: "all_buildings", ...(BURN.test(masked) && { fire: true }) }];
+  if (nodeHit) {
+    const n = numberBefore(masked, nodeHit.index);
+    const whole = /bosque|forest|woods|selva/.test(nodeHit.word);
+    const spot = place.point ? 7 : 40;
+    const centre = whole ? landmark(sim, "forest") : place.point ?? selectionPoint(selection);
+    return [{ power: "destroy", target: nodeHit.id, ...xy(centre), ...(n && !whole ? { count: Math.round(n) } : { radius: whole ? 9 : isPlural(nodeHit.word) ? spot : 6, ...(!isPlural(nodeHit.word) && { count: 1 }) }) }];
+  }
+  const item = findWords(ITEM_WORDS, masked)[0];
+  if (item && !NO_MORE.test(masked)) {
+    const amount = -(numberBefore(masked, item.index) ?? 99);
+    if (ctx.people.length) return each(targetsOf(ctx).ref).map((citizen) => ({ power: "give", citizen, item: item.id, amount }));
+    return [{ power: "stock", item: item.id, amount: amount === -99 ? -999 : amount }];
+  }
+  if (species?.id === "fish") return eraseAnimals(ctx, species);
+  if (W("esto|este|esta|eso|this|it|that").test(masked) || /[a-z](?:lo|la)(?![a-z])/.test(masked)) {
+    const chosen = selection.building ?? selection.node ?? selection.animal ?? selection.citizen;
+    if (chosen) return [{ power: "destroy", target: chosen.id }];
+    if (ctx.memory.building) return [{ power: "destroy", target: ctx.memory.building }];
+    if (place.explicit) return [{ power: "destroy", ...xy(place.point) }];
+  }
+  return place.explicit && !isSky(masked) ? [{ power: "destroy", ...xy(place.point) }] : null;
+}
+
+function care(ctx) {
+  const { masked } = ctx;
+  if (W("reg(?:a|ar|ues|ame)|water the").test(masked) && W("cultivos|plantas|campos?|huertas?|granjas?|crops|fields?|plants|farm").test(masked)) return [{ power: "weather", weather: "rain", hours: 6 }];
+  if (HEAL.test(masked)) {
+    const target = targetsOf(ctx) ?? (W("pueblo|village|enfermos|heridos|sick|wounded").test(masked) ? { ref: "all" } : null);
+    return target ? each(target.ref).map((citizen) => ({ power: "heal", citizen })) : { missing: "who" };
+  }
+  if (FINISH.test(masked)) {
+    if (W("obras|todas|todo|everything|all").test(masked) && !firstWord(BUILDING_WORDS, masked)) return [{ power: "finish_building", building: "all" }];
+    const kind = firstWord(BUILDING_WORDS, masked);
+    if (kind) return [{ power: "finish_building", building: kind }];
+    if (ctx.selection.building) return [{ power: "finish_building", building: ctx.selection.building.id }];
+    return W("obras?|construccion|edificio|esto|building|site|this|it").test(masked) ? [{ power: "finish_building" }] : null;
+  }
+  if (CURSE.test(masked)) {
+    const target = targetsOf(ctx) ?? (W("pueblo|village").test(masked) ? { ref: "all" } : null);
+    return target ? each(target.ref).map((citizen) => ({ power: "need", citizen, need: "all", amount: -0.6 })) : { missing: "who" };
+  }
+  if (BLESS.test(masked) && !firstWord(SPECIES_WORDS, masked) && !firstWord(NODE_WORDS, masked)) {
+    const target = targetsOf(ctx) ?? { ref: "all" };
+    return each(target.ref).flatMap((citizen) => [{ power: "heal", citizen }, { power: "need", citizen, need: "all", amount: 0.6 }]);
+  }
+  return null;
+}
+
+function needs(ctx) {
+  const { masked } = ctx;
+  const feeding = FEED.test(masked);
+  const good = GOOD_STATE.test(masked);
+  const bad = BAD_STATE.test(masked);
+  if (!feeding && !good && !bad) return null;
+  const word = findWords(NEED_WORDS, masked).find((h) => !(h.word === "food"))?.id ?? (feeding ? "food" : /descans|rest/.test(masked) ? "energy" : /anim|cheer/.test(masked) ? "mood" : /fuerza|strength/.test(masked) ? "energy" : /motiv/.test(masked) ? "purpose" : /starv/.test(masked) ? "food" : /triste|sad|deprim|miserab/.test(masked) ? "mood" : null);
+  if (!word) return null;
+  const ridding = NEGATED.test(masked) || (bad && (KILL.test(masked) || DESTROY.test(masked)) && !/(?<![a-z])de (?:hambre|tristeza|cansancio|soledad|sueno|aburrimiento)|to (?:death|starv)/.test(masked));
+  let amount = feeding || (good && !bad) ? 1 : -0.7;
+  if (!feeding && ridding) amount = amount > 0 ? -0.7 : 1;
+  const target = !ctx.people.length && W("pueblo|aldea|village|town").test(masked) ? { ref: "all" } : targetsOf(ctx) ?? { ref: "all" };
+  return each(target.ref).map((citizen) => ({ power: "need", citizen, need: feeding ? "food" : word, amount }));
+}
+
+const BLOCKED_TRAIT = /^(?:§|\d|una? (?:casa|iglesia)|a (?:la|el|los|las) |al |to |the |here|aca|de |en |con |cerca)/;
+
+function personas(ctx) {
+  const { masked, original, people, quotes } = ctx;
+  const christened = original.match(/p[oó]n\p{L}*\s+(\p{L}[\p{L}'’ -]{0,38}?)\s+(?:de nombre\s+a\s.+|a\s.+\sde nombre)\s*$/iu)?.[1];
+  const given = people.length && original.match(/p[oó]n\p{L}*\s+a\s.+?\s(?:de nombre|(?:el|como) nombre(?: de)?)\s+(\p{L}[\p{L}'’ -]{0,38})\s*$/iu)?.[1];
+  if (given) return [{ power: "persona", citizen: people[0].citizen.id, name: given.trim() }];
+  if (christened && people.length) return [{ power: "persona", citizen: people[people.length - 1].citizen.id, name: christened }];
+  if (RENAME.test(masked) && !CREATE.test(masked.replace(RENAME, " "))) {
+    const target = targetsOf({ ...ctx, people: people.slice(0, 1) }, { allowAll: false });
+    if (!target || Array.isArray(target.ref) || target.ref === "all") return { missing: "who" };
+    const from = people[0]?.end ?? 0;
+    const tail = original.slice(from);
+    const name = quotes[0] ?? original.match(/p[oó]n\p{L}*\s+(\p{Lu}[\p{L}'’ -]{0,38}?)\s+(?:de nombre\s+)?a\s/u)?.[1] ?? tail.match(/(?:^|\s)(?:se llamar?[áa]?|se llame|por|a|como|to|as|into)\s+(\p{L}[\p{L}'’ -]{0,38})\s*$/iu)?.[1] ?? tail.match(/^\s+(\p{Lu}[\p{L}'’ -]{0,38})\s*$/u)?.[1] ?? original.match(/(?:llame|llamala|llamalo|nombre|name)\s+(\p{Lu}[\p{L}'’ -]{0,38})\s*$/u)?.[1];
+    return name ? [{ power: "persona", citizen: target.ref, name: name.trim() }] : { missing: "text" };
+  }
+  const turning = W("sea|sean|se vuelva\\w*|volve\\w*|hacel[oa]s?|hace|converti\\w*|transform\\w*|be|become|turn|make|personalidad").test(masked);
+  if (!turning || (!people.length && !isGroup(masked) && !W("hacel[oa]s?|volvel[oa]s?|convertil[oa]s?|make (?:him|her|them)").test(masked))) return null;
+  const tail = people.length || isGroup(masked) ? wordsAfterPeople(ctx) : original.replace(/^.*?(?:lo|la|los|las|him|her|them)\s+/i, "");
+  const trait = tail.replace(/^\s*(?:(?:que|sea|sean|se vuelva|se vuelvan|en|into|be|become|ser|más|mas|more)\s+)+/i, "").trim();
+  if (trait.length < 3 || trait.length > 80 || BLOCKED_TRAIT.test(fold(trait)) || hasNoun(fold(trait)) && !/(?<![a-z])(?:un|una|a|an) /.test(fold(trait))) return null;
+  const target = targetsOf(ctx);
+  return target ? each(target.ref).map((citizen) => ({ power: "persona", citizen, trait: trait.replace(/^(?:un poco|muy|re|very)\s+/i, (m) => m) })) : { missing: "who" };
+}
+
+function giving(ctx) {
+  const { masked, people } = ctx;
+  const item = findWords(ITEM_WORDS, masked)[0];
+  if (!item) return null;
+  const gifting = W("dale|dales|dar|darle|darles|den|regal\\w*|entreg\\w*|convid\\w*|mandale|mandales|traele|traeles|give|hand|gift").test(masked);
+  if (!people.length && !isGroup(masked) && !gifting && !SUPERLATIVES.some(([p]) => p.test(masked))) return null;
+  if (/(?<![a-z])(?:al (?:pueblo|almacen|deposito)|to the (?:village|storehouse))/.test(masked)) return null;
+  const target = targetsOf(ctx);
+  if (!target) return { missing: "who" };
+  const items = findWords(ITEM_WORDS, masked);
+  const taking = W("sac(?:a|ale|ales|ar|arle)|quit(?:a|ale|ales|ar|arle)|rob\\w*|take|steal").test(masked);
+  if (taking) return items.flatMap((hit) => each(target.ref).map((citizen) => ({ power: "give", citizen, item: hit.id, amount: -(numberBefore(masked, hit.index) ?? 99) })));
+  return items.flatMap((hit) => each(target.ref).map((citizen) => ({ power: "give", citizen, item: hit.id, amount: numberBefore(masked, hit.index) ?? (/mucha|mucho|lots|plenty/.test(masked) ? 8 : 3) })));
+}
+
+function moving(ctx) {
+  const { masked, sim } = ctx;
+  const moves = MOVE.test(masked) || SEND.test(masked) || W("junt\\w*|reun\\w*|vengan|venga|veni|ven|come").test(masked);
+  if (!moves) return null;
+  if (!ctx.people.length && !isGroup(masked) && !/(?:elo|ela|alo|ala|elos|alos|elas|alas)(?![a-z])/.test(masked) && !W("him|her|them|este|esta").test(masked)) return null;
+  if (firstWord(WEATHER_WORDS, masked)) return null;
+  const target = targetsOf(ctx);
+  if (!target) return { missing: "who" };
+  const place = takePlace(ctx);
+  const subject = ctx.people[0]?.citizen;
+  if (!place.explicit && ctx.people.length > 1 && /(?<![a-z])(?:con|donde|hasta|to|with)\s§/.test(masked)) {
+    const goal = ctx.people[ctx.people.length - 1].citizen;
+    return ctx.people.slice(0, -1).map((p) => ({ power: "move", citizen: p.citizen.id, ...xy(goal) }));
+  }
+  if (hasNoun(place.rest)) return null;
+  if (W("casa|home").test(masked) && subject?.homeId && sim.world.buildings.has(subject.homeId)) return [{ power: "command", citizen: subject.id, action: { action: "go", place: subject.homeId } }];
+  if (place.explicit && place.place && SEND.test(masked) && !MOVE.test(masked)) return [target.ref].flat().map((citizen) => ({ power: "command", citizen, action: { action: "go", place: place.place } }));
+  const here = selectionPoint({ ...ctx.selection, citizen: null }) ?? (sim.avatar?.active ? sim.avatar : sim.world.center);
+  if (!place.explicit && !MOVE.test(masked)) return null;
+  const goal = xy(place.point ?? here);
+  return target.ref === "all" || Array.isArray(target.ref) ? [{ power: "move", citizen: target.ref, ...goal }] : [{ power: "move", citizen: target.ref, ...goal }];
+}
+
+function skyHour(ctx) {
+  const { masked } = ctx;
+  if (ctx.people.length || isGroup(masked)) return null;
+  const clock = masked.match(/(?<![a-z])(?:las|la|at|hora|hour) (?<n>\d{1,2}|[\p{L}_]+)(?<half> y media)?(?: ?(?:de la |in the )?(?<part>noche|tarde|manana|madrugada|pm|am|night|afternoon|evening|morning))?(?![\p{L}])/u) ?? masked.match(/(?<n>\d{1,2})(?::(?<min>\d\d))? ?(?<part>am|pm|hs|horas de la noche|o'clock)(?![\p{L}])/u);
+  if (clock) {
+    const n = findNumbers(clock.groups.n)[0]?.value;
+    if (n !== undefined && n <= 24 && !durationOf(masked)) {
+      const shift = dayTime[clock.groups.part] && n < 12 ? 12 : 0;
+      const twelve = n === 12 && ["noche", "am", "night"].includes(clock.groups.part) ? -12 : 0;
+      return [{ power: "time", hour: n + shift + twelve + (clock.groups.half ? 0.5 : 0) + Number(clock.groups.min ?? 0) / 60 }];
+    }
+  }
+  if (W("oscure\\w*|darken").test(masked)) return [{ power: "time", hour: 22 }];
+  if (W("haga la luz|hagase la luz|let there be light|ilumin\\w*").test(masked)) return [{ power: "time", hour: 12 }];
+  const named = findWords(HOUR_WORDS, masked)[0];
+  if (!named) return null;
+  const words = masked.trim().split(/\s+/).length;
+  if (words > 4 && !W("sea|se haga|hace|haz|hacer|pone|quiero|make|set|let|be|turn|volv\\w*|adelant\\w*|amanezca|anochezca|atardezca|pas\\w*|bring|want|traeme|trae").test(masked)) return null;
+  return [{ power: "time", hour: Number(named.id) }];
+}
+
+function sky(ctx) {
+  const { masked } = ctx;
+  const found = findWords(WEATHER_WORDS, masked);
+  if (!found.length) return null;
+  const chosen = found.find((h) => h.id !== "clear") ?? found[0];
+  const lasting = durationOf(masked);
+  const stopping = STOP.test(masked) && chosen.id !== "clear" && !lasting;
+  return [{ power: "weather", weather: stopping ? "clear" : chosen.id, hours: lasting?.hours ?? 8 }];
+}
+
+function seasons(ctx) {
+  const season = firstWord(SEASON_WORDS, ctx.masked);
+  return season ? [{ power: "season", season }] : null;
+}
+
+function landscape(ctx) {
+  const { masked, sim } = ctx;
+  const place = takePlace(ctx);
+  const { rest } = place;
+  const bare = () => {
+    const known = findWords(PLACE_WORDS, masked)[0];
+    return known ? landmark(sim, known.id) : null;
+  };
+  const point = place.point ?? ctx.selection.point ?? (ctx.people[0] ? ctx.people[0].citizen : null);
+  const shape = (mode, radius, at, extra = {}) => [{ power: "terraform", mode, radius, ...xy(at), ...extra }];
+  if (FLOOD.test(masked)) {
+    const house = !place.explicit && findWords(BUILDING_WORDS, masked)[0];
+    const target = house && resolveBuilding(sim, house.id);
+    return shape("water", sizeOf(masked, 2, 4, 6, 10), point ?? (target ? buildingCentre(target) : null) ?? bare() ?? sim.world.center);
+  }
+  if (DRY.test(masked) && (LAKE.test(masked) || W("agua|water").test(masked) || HERE.test(masked))) return shape("land", sizeOf(masked, 4, 9, 12, 16), place.point ?? landmark(sim, "lake"));
+  if (W("islas?|islands?").test(rest)) return shape("land", sizeOf(masked, 2, 4, 6, 9), point ?? landmark(sim, "lake"));
+  if (GROUND.test(rest) && W("fertil(?:es|iza\\w*)?|fertile|rich").test(masked) || W("fertiliz\\w*").test(masked)) return shape("fertile", sizeOf(masked, 2, 4, 6, 9), point ?? sim.world.center);
+  if (UP.test(masked) && GROUND.test(rest)) return shape("raise", sizeOf(masked, 2, 4, 6, 9), point ?? defaultWild(sim));
+  if (DOWN.test(masked) && (GROUND.test(rest) || W("valle|crater|zanja|valley|trench|hole").test(rest))) return shape("lower", sizeOf(masked, 2, 3, 5, 8), point ?? defaultWild(sim));
+  const making = CREATE.test(masked) || /(?<![a-z])(?:un|una|a|an) /.test(rest);
+  if (!making) return null;
+  const peak = rest.match(PEAK);
+  if (peak) return shape("raise", sizeOf(masked, 3, 5, 7, 10), point ?? defaultWild(sim), { amount: /colina|hill|cerro/.test(peak[0]) ? 1.6 : 2.8 });
+  if (LAKE.test(rest)) return shape("water", sizeOf(masked, 2, 3.5, 5.5, 9), point ?? defaultWild(sim));
+  if (W("playa|desierto|arena|beach|desert|sand").test(rest)) return shape("sand", sizeOf(masked, 2, W("convert\\w*|convier\\w*|turn|bosque|forest").test(masked) ? 8 : 4, 6, 9), point ?? bare() ?? defaultWild(sim));
+  if (W("crater|valle|valley").test(rest)) return shape("lower", 4, point ?? defaultWild(sim));
+  return null;
+}
+
+function namesIn(ctx) {
+  const m = ctx.original.match(new RegExp(NAMING.source, "iu"));
+  if (!m) return ctx.quotes.length ? ctx.quotes : [];
+  if (ctx.quotes.length) return ctx.quotes;
+  const tail = ctx.original.slice(m.index + m[0].length);
+  const list = tail.match(/^\p{L}[\p{L}'’]*(?:(?:\s*,\s*|\s+(?:y|e|and)\s+|\s+(?=\p{Lu}))\p{L}[\p{L}'’]*)*/u)?.[0] ?? "";
+  const found = list.split(/\s*,\s*|\s+(?:y|e|and)\s+/).map((n) => n.trim()).filter(Boolean);
+  return found.filter((n) => /^\p{Lu}/u.test(n) || !/^\p{Lu}/u.test(found[0]) && !/^(?:que|sea|es|is|who)(?![\p{L}])/iu.test(n)).map((n) => n.charAt(0).toUpperCase() + n.slice(1));
+}
+
+function newcomers(ctx) {
+  const { masked } = ctx;
+  const m = masked.match(PEOPLE);
+  const naming = NAMING.test(masked);
+  const born = !m && !naming && ctx.original.match(/^(?:.*\s)?(?:cre[aá]|create|traé al mundo|invoc[aá])\s+(?:a\s+)?(\p{Lu}\p{L}+(?:(?:\s*,\s*|\s+(?:y|e|and)\s+|\s+)(?:a\s+)?\p{Lu}\p{L}+)*)\s*$/u)?.[1];
+  if (born && !hasNoun(fold(born))) return born.split(/\s*,\s*|\s+(?:y|e|and)\s+/).slice(0, 10).map((name) => ({ power: "spawn_villager", name: name.replace(/^a\s+/, "") }));
+  if (!m && !(naming && CREATE.test(masked) && !hasNoun(masked))) return null;
+  if (KILL.test(masked) && !CREATE.test(masked)) return null;
+  if (!CREATE.test(masked) && !naming && masked.trim().split(/\s+/).length > 4) return null;
+  if (m && /(?<![a-z])(?:a los|a las|al|the|to the|los|las) $/.test(masked.slice(0, m.index))) return null;
+  const place = takePlace(ctx);
+  const names = namesIn(ctx);
+  const model = ctx.original.match(/(?:con (?:el )?modelo|modelo|using(?: model)?|with model|model)\s+([\w:./-]+(?:\s[\w.]+)?)/i)?.[1];
+  const trait = ctx.original.match(/(?:que sea|que es|y sea|y es|who is|that is|and is)\s+(?:un |una |a |an )?([\p{L} ]{3,40})$/iu)?.[1]?.trim();
+  const base = { power: "spawn_villager", ...xy(place.point ?? ctx.selection.point), ...(model && { model }), ...(trait && { trait }) };
+  if (names.length) return names.slice(0, 10).map((name) => ({ ...base, name }));
+  const count = Math.min(12, m ? countFor(masked, { index: m.index, word: m[0] }, { plural: 3 }) : 1);
+  return Array.from({ length: count }, () => ({ ...base }));
+}
+
+function creations(ctx) {
+  const { masked, sim, selection } = ctx;
+  const place = takePlace(ctx);
+  const { rest } = place;
+  const nameHere = namesIn(ctx)[0];
+  const at = place.point ?? (ctx.people.length ? ctx.people[0].citizen : null) ?? selection.point;
+  const planting = W("plant\\w*|sembr\\w*|siembr\\w*|grow|brot\\w*").test(masked);
+  const actions = [];
+  const unknown = findWords({ unknown: ANIMAL_UNKNOWN }, rest)[0];
+
+  if (W("(?:pueblo|aldea|caserio) nuev[oa]|(?:nuev[oa]|otr[oa]) (?:pueblo|aldea|caserio)|new village|another village").test(masked)) {
+    const heart = xy(at ?? defaultWild(sim));
+    return [...["campfire", "storehouse", "house", "house", "farm", "well"].map((kind) => ({ power: "build", kind, ...heart })), { power: "spawn_villager", count: 4, ...heart }];
+  }
+  const attack = W("atac\\w*|ataqu\\w*|attack\\w*|com(?:an|a) a").test(masked) && ctx.people.length;
+  for (const hit of findWords(SPECIES_WORDS, rest)) {
+    const count = attack && numberBefore(rest, hit.index) === null ? 3 : countFor(rest, hit, { plural: hit.id === "fish" ? 15 : ANIMAL_KINDS[hit.id]?.predator ? 3 : 5 });
+    actions.push({ power: "spawn_animal", species: hit.id, count: Math.min(40, count), ...(hit.id !== "fish" && xy(at)) });
+  }
+  if (!actions.length && /(?<![a-z])fish(?![a-z])/.test(rest) && W("lake|river|water|sea|pond").test(masked)) {
+    actions.push({ power: "spawn_animal", species: "fish", count: numberBefore(rest, rest.search(/(?<![a-z])fish/)) ?? 15 });
+  }
+  const nodes = findWords(NODE_WORDS, rest);
+  const weather = firstWord(WEATHER_WORDS, rest);
+  const buildings = findWords(BUILDING_WORDS, rest).filter((b) => !nodes.some((n) => n.index < b.end && b.index < n.end) && !(weather && /(?<![a-z])(?:over|on|in|at|above|sobre|en|encima de) (?:the |la |el |las |los )?$/.test(rest.slice(0, b.index))));
+  const emptying = W("vaci\\w*|empty").test(masked);
+  for (const hit of emptying ? [] : buildings) {
+    if (planting && hit.id !== "farm" && hit.id !== "garden") continue;
+    const count = Math.min(10, countFor(rest, hit, { plural: 3 }));
+    for (let i = 0; i < count; i++) actions.push({ power: "build", kind: hit.id, ...xy(at), ...(i === 0 && buildings.length === 1 && nameHere && { name: nameHere }) });
+  }
+  if (!buildings.length && /(?<![a-z])(?:una|a) (?:plaza|square)(?![a-z])/.test(masked)) actions.push({ power: "build", kind: "garden", ...xy(selection.point), name: ctx.language === "en" ? "The Square" : "La Plaza" });
+  for (const hit of nodes) {
+    const forest = /bosque|forest|woods|selva|arboleda|monte/.test(hit.word);
+    const n = numberBefore(rest, hit.index);
+    const several = isPlural(hit.word);
+    const spec = forest ? { radius: sizeOf(masked, 3, 5, 7, 10) } : n !== null && n > 0 ? { count: Math.min(80, Math.round(n)) } : several ? { radius: 3 } : { count: 1 };
+    actions.push({ power: "plant", node: hit.id, ...xy(at), ...spec });
+  }
+  const marvels = CREATE.test(masked) || !actions.length && /(?<![a-z])(?:un|una|a|an) /.test(masked) ? wonders(ctx, rest) : [];
+  actions.push(...marvels.map(({ kind, name }) => ({ power: "build", kind, name, ...xy(at) })));
+  if (actions.length) return marvels.length ? { actions, note: ["marvel", { word: marvels[0].word, kind: marvels[0].kind }] } : actions;
+  const items = findWords(ITEM_WORDS, rest);
+  if (planting && items.length) {
+    return items.map((hit) => (hit.id === "wheat" ? { power: "build", kind: "farm", ...xy(at) } : { power: "plant", node: hit.id === "stone" ? "rock" : hit.id === "wood" ? "tree" : "berry", ...xy(at), radius: 3 }));
+  }
+  if (!items.length && emptying) return Object.keys(ITEMS).filter((i) => sim.stock.get(i) > 0).map((item) => ({ power: "stock", item, amount: -999 }));
+  if (items.length) {
+    const losing = W("vaci\\w*|sac\\w*|quit\\w*|rob\\w*|pud\\w*|empty|remove|steal|rot").test(masked);
+    return items.map((hit) => {
+      const n = numberBefore(rest, hit.index);
+      const vague = n === null || findNumbers(rest.slice(0, hit.index)).at(-1)?.vague || /(?<![a-z])(?:un|una|a) $/.test(rest.slice(0, hit.index));
+      const amount = vague ? (/(?<![a-z])(?:much\w*|monton|lots?|plenty|lleno|tons)|llen|fill/.test(masked) ? 60 : 20) : n;
+      return { power: "stock", item: hit.id, amount: losing ? -(vague ? 999 : amount) : amount };
+    });
+  }
+  if (W("fiesta|party|baile|celebracion|celebration").test(masked)) return [{ power: "command", citizen: "all", action: { action: "celebrate" } }];
+  if (unknown) return { missing: "species", word: unknown.word };
+  return null;
+}
+
+function blessing(ctx) {
+  if (!SURPRISE.test(ctx.masked)) return null;
+  const { sim } = ctx;
+  const heads = Math.max(1, livingCitizens(sim).length);
+  const dead = sim.citizens.find((c) => c.alive === false);
+  if (dead) return { actions: [{ power: "revive", citizen: dead.id }], chosen: true };
+  if (sim.stock.food() / heads < 1.5) return { actions: [{ power: "stock", item: "meal", amount: heads * 4 }, { power: "spawn_animal", species: "deer", count: 4 }], chosen: true };
+  if (!sim.society.hasLaw("festival")) return { actions: [{ power: "law", text: ctx.language === "en" ? "Tonight we feast" : "Esta noche hay fiesta", effect: "festival" }, { power: "time", hour: 19.5 }, { power: "weather", weather: "clear", hours: 8 }], chosen: true };
+  return { actions: [{ power: "plant", node: "tree", radius: 5 }, { power: "spawn_animal", species: "deer", count: 5 }], chosen: true };
+}
+
+function conditional(ctx) {
+  return /^\s*(?:si(?!\s*,)|cuando|cada vez que|if|when|whenever|every time)(?![a-z])/.test(ctx.masked) ? { missing: "conditional" } : null;
+}
+
+function refusal(ctx) {
+  if (wantsNoneLeft(ctx.masked)) return null;
+  return /^\s*(?:no|don't|dont|do not|never|nunca)\s+(?!hay|haya|quede|more|one|body|llueva|pare)/.test(ctx.masked) && !/(?<![a-z])que(?![a-z])/.test(ctx.masked.slice(0, 14)) ? { actions: [], restrained: true } : null;
+}
+
+function rescues(ctx) {
+  if (isPleaAgainstFire(ctx)) return [{ power: "weather", weather: "rain", hours: 5 }];
+  if (!isPleaForHealth(ctx)) return null;
+  return each((targetsOf(ctx) ?? { ref: "all" }).ref).map((citizen) => ({ power: "heal", citizen }));
+}
+
+const READERS = [refusal, conditional, rescues, ...DECREES, ...WISHES, blessing, law, ...IDIOMS, revive, strikes, speech, bonds, subjectOrder, banishing, killing, care, needs, personas, giving, newcomers, destruction, moving, landscape, creations, seasons, sky, skyHour];
+const EARLY_SKY = [seasons, sky, skyHour];
+
+function repeated(ctx, last) {
+  if (!AGAIN.test(ctx.masked) || !["build", "spawn_animal", "plant", "terraform", "lightning", "meteor"].includes(last?.power)) return null;
+  const { x, y, name, citizen, target, ...same } = last;
+  const point = takePlace(ctx).point ?? ctx.people[0]?.citizen;
+  const word = !point && findWords(BUILDING_WORDS, ctx.masked)[0]?.word;
+  return { actions: [{ ...same, ...xy(point) }], ...(word && last.power !== "build" && { note: ["absent", { word }] }) };
+}
+
+function readClause(spoken) {
+  const heard = withoutExceptions(spoken);
+  const stance = stanceOf(heard);
+  if (!/[\p{L}\d¤§]/u.test(heard.masked)) return { actions: [], restrained: true };
+  const ctx = { ...heard, stance };
+  let withheld = false;
+  const skyFirst = isSky(ctx.masked) && !ctx.people.length && !hasNoun(ctx.masked) && ![KILL, REVIVE, METEOR, SUSURRO, DECIR, OMEN, LAW, NOBODY_MAY, REPEAL, LOVE, HATE, FRIEND].some((r) => r.test(ctx.masked)) && !isGroup(ctx.masked);
+  let missing = null;
+  for (const reader of skyFirst ? [refusal, ...DECREES, ...EARLY_SKY, ...READERS] : READERS) {
+    const result = reader(ctx);
+    if (!result) continue;
+    if (contradicts(stance, result.actions ?? (Array.isArray(result) ? result : []), ctx)) {
+      withheld = true;
+      continue;
+    }
+    if (Array.isArray(result)) {
+      if (result.length) return { actions: result };
+      continue;
+    }
+    if (result.actions) return result;
+    missing ??= result;
+    if (missing.final || missing.missing === "conditional") break;
+  }
+  return withheld ? { actions: [], withheld: stance } : { actions: [], missing };
+}
+
+function combineSky(ctx, first) {
+  if (first.length !== 1 || !["season", "weather", "time"].includes(first[0].power)) return first;
+  const extra = EARLY_SKY.flatMap((r) => r(ctx) ?? []).filter((a) => a.power !== first[0].power);
+  return [...first, ...extra];
+}
+
+function mask(original, text, sim) {
+  const quotes = [];
+  const chars = [...Array(text.length)].map((_, i) => text[i]);
+  for (const m of original.matchAll(/["“«]([^"”»]+)["”»]|(?<=^|[\s:])'([^']{3,})'(?=$|[\s.,!?])/gu)) {
+    quotes.push({ text: (m[1] ?? m[2]).trim(), index: m.index });
+    for (let i = m.index; i < m.index + m[0].length; i++) chars[i] = "¤";
+  }
+  const unquoted = chars.join("");
+  const visible = Array.from(original, (ch) => ch).join("");
+  const people = matchCitizens(sim, [...unquoted].map((ch, i) => (ch === "¤" ? " " : visible[i])).join("")).map(({ citizen, index, end }) => ({ citizen, index, end }));
+  const merged = [];
+  for (const p of people) {
+    const previous = merged[merged.length - 1];
+    if (previous && previous.citizen === p.citizen && p.index - previous.end <= 1) previous.end = p.end;
+    else merged.push({ ...p });
+  }
+  const naming = text.match(NAMING);
+  const kept = merged.filter((p) => !(naming && p.index >= naming.index + naming[0].length && p.index < naming.index + naming[0].length + 40));
+  for (const p of kept) for (let i = p.index; i < p.end; i++) chars[i] = "§";
+  return { masked: chars.join(""), quotes, people: kept };
+}
+
+const clauseDoubt = (ctx, actions) => (actions.some(isHarmful) || wantsNoneLeft(ctx.masked) || wantsNobodyLeft(ctx.masked) ? "ordered" : soundsUnasked(withoutExceptions(ctx), stanceOf(withoutExceptions(ctx))));
+
+const NOTHING = { citizen: null, building: null, node: null, animal: null, point: null };
+
+function standIn(sim, when) {
+  if (when.kind === "beast") return { ...NOTHING, animal: { id: "beast", kind: when.species ?? "wolf", ...sim.world.center } };
+  if (["death", "hunger", "hurt", "wakes"].includes(when.kind)) return { ...NOTHING, citizen: sim.citizen(when.who) ?? livingCitizens(sim)[0] ?? null };
+  return null;
+}
+
+function wait(sim, sentence, options) {
+  const vigil = readVigil(sim, sentence);
+  if (!vigil) return null;
+  if (!vigil.when) return { failed: "conditional" };
+  if (vigil.moment && (isSpeech(fold(sentence)) && !LAW.test(fold(vigil.order)) && !NOBODY_MAY.test(fold(vigil.order)) || vigil.every && LAW.test(fold(sentence)))) return null;
+  const inner = read(vigil.order, { ...options, chosen: standIn(sim, vigil.when) ?? options.chosen, pending: [] });
+  if (!inner.actions.length || inner.later.length) return vigil.moment ? null : { failed: "conditional" };
+  return { later: { when: vigil.when, every: vigil.every, order: vigil.order, condition: vigil.condition, foreseen: inner.actions } };
+}
+
+function read(original, { sim, language, chosen, previous = null, pending = [] }) {
+  const text = glueNumbers(fold(original));
+  const outcome = { actions: [], later: [], note: null, source: "local", missed: [], unasked: [] };
+  const { masked, quotes, people } = mask(original, text, sim);
+  const memory = { people: chosen.citizen ? null : previous?.memory?.people ?? null, building: previous?.memory?.building ?? null, point: selectionPoint(chosen) ? null : previous?.memory?.point ?? null };
+  const notes = [];
+  const note = (key, vars) => notes.push(noteFor(key, language, vars));
+  const plain = splitSentences(text).filter(([from, to]) => {
+    const waiting = !quotes.length && text.length === original.length && wait(sim, original.slice(from, to), { sim, language, chosen, previous });
+    if (!waiting?.later) return true;
+    outcome.later.push(waiting.later);
+    note(waiting.later.every ? "every" : "later", waiting.later);
+    return false;
+  });
+  for (const clause of splitClauses(text, masked, plain)) {
+    const inside = (p) => p.index >= clause.from && p.index < clause.to;
+    const ctx = {
+      sim, language, selection: chosen, memory, previous, pending, asked: clause.asked,
+      original: original.slice(clause.from, clause.to), text: text.slice(clause.from, clause.to), masked: masked.slice(clause.from, clause.to),
+      people: people.filter(inside).map((p) => ({ ...p, index: p.index - clause.from, end: p.end - clause.from })),
+      quotes: quotes.filter(inside).map((q) => q.text),
+    };
+    if (!/[\p{L}\d¤§]/u.test(ctx.masked) || FILLER.test(ctx.masked)) continue;
+    const result = repeated(ctx, outcome.actions.at(-1)) ?? readClause(ctx);
+    const actions = combineSky(ctx, result.actions);
+    outcome.unasked.push(clauseDoubt(ctx, actions));
+    if (result.forget) outcome.forget = result.forget;
+    if (result.later) outcome.later.push(...result.later);
+    if (result.note) note(...result.note);
+    if (result.quiet || result.forget) continue;
+    if (result.restrained) {
+      note("restrained");
+      continue;
+    }
+    if (result.withheld) {
+      outcome.withheld = true;
+      note(result.withheld);
+      continue;
+    }
+    if (result.chosen) note("chosen");
+    if (!actions.length) {
+      if (!result.missing?.final) outcome.missed.push(ctx.original.trim());
+      note(result.missing?.missing ?? "unknown", { text: ctx.original.trim(), word: result.missing?.word, ideas: suggest(ctx) });
+      continue;
+    }
+    outcome.actions.push(...actions);
+    if (ctx.people.length) memory.fresh = true;
+    if (ctx.people.length) memory.people = ctx.people.length > 1 ? [...new Set(ctx.people.map((p) => p.citizen.id))] : ctx.people[0].citizen.id;
+    else if (isGroup(ctx.masked)) memory.people = "all";
+    const made = actions.filter((a) => a.power === "spawn_villager" && a.name);
+    if (made.length) memory.people = made.length > 1 ? made.map((a) => a.name) : made[0].name;
+    const touched = actions.find((a) => typeof a.target === "string" && sim.world.buildings.has(a.target));
+    if (touched) memory.building = touched.target;
+    const placed = actions.findLast((a) => Number.isFinite(a.x) && Number.isFinite(a.y));
+    if (placed) memory.point = { x: placed.x, y: placed.y };
+  }
+  outcome.actions = outcome.actions.slice(0, ACTION_LIMIT);
+  if (/\?\s*$/.test(original) && !/^(?:podes|podrias|puedes|can you|could you|would you|me haces|haceme|hacemelo)/.test(text.replace(/^¿/, "")) && outcome.missed.length) notes.splice(0, notes.length, noteFor("question", language));
+  return { ...outcome, note: [...new Set(notes)].join(" ") || null, memory };
+}
+
+const ACTION_LIMIT = 40;
+const FILLER = /^\s*(?:(?:por favor|please|che|dale|bueno|ok|ahora|now|dios|god|gracias|thanks|boludo|loco|amigo|ya|si|no|jaja\w*|xd|lol)[\s,]*)+$/;
+
+export function interpretLocally(input, { sim, language = sim.language, selection, previous = null, pending = [] } = {}) {
+  const original = withoutReasons(expand(String(input ?? "").normalize("NFC").replace(/\s+/g, " ").trim().slice(0, 1200)));
+  const text = fold(original);
+  const blank = { actions: [], later: [], note: null, source: "local", missed: [], memory: previous?.memory ?? null };
+  if (!text) return { ...blank, note: noteFor("empty", language) };
+  if (GREETING.test(text)) return { ...blank, note: noteFor("greeting", language) };
+  const options = { sim, language, chosen: readSelection(sim, selection), previous, pending };
+  const first = read(original, options);
+  if (first.withheld || !first.missed.length) return first;
+  const corrected = correct(original, livingCitizens(sim).map((c) => c.name));
+  if (corrected === original) return first;
+  const second = read(corrected, options);
+  return second.missed.length < first.missed.length ? second : first;
+}
+
+function seemsUnasked(text, about) {
+  const { unasked = [] } = interpretLocally(text, about);
+  return !unasked.includes("ordered") && (unasked.includes("part") || (unasked.length > 0 && unasked.every((doubt) => doubt === "whole")));
+}
+
+const SPARING = /(?<!\p{L})(?:(?<!(?:al|lo|ni) )menos(?! (?:mal|de|que)(?!\p{L}))|salvo|excepto|exceptuando|except|apart from|other than|(?:everyone|everybody|everything|all|them) but)(?!\p{L})/u;
+const isDeadly = (action) => ["kill", "destroy", "lightning", "meteor"].includes(action.power) && !["wolf", "bear"].includes(action.target);
+
+function reachesSpared(sim, actions, text) {
+  const spoken = SPARING.exec(fold(text));
+  if (!spoken) return false;
+  const named = matchCitizens(sim, text.normalize("NFC").slice(spoken.index)).map(({ citizen }) => citizen);
+  const victims = new Set(actions.flatMap((action) => resolveCitizens(sim, action.citizen)));
+  const alive = livingCitizens(sim);
+  if (named.some((citizen) => victims.has(citizen)) || (alive.length > 1 && alive.every((citizen) => victims.has(citizen)))) return true;
+  return actions.some((action) => {
+    if (action.power !== "destroy" || action.except?.length) return false;
+    const kin = [...sim.world.buildings.values()].filter((building) => building.kind === action.target).length;
+    return action.target === "all_buildings" || (kin > 1 && (action.count === "all" || action.count >= kin)) || (Object.hasOwn(ANIMAL_KINDS, action.target) && !action.count);
+  });
+}
+
+export function needsYes(text, actions, about) {
+  const deadly = actions.filter(isDeadly);
+  return deadly.length > 0 && (seemsUnasked(text, about) || reachesSpared(about.sim, deadly, text));
+}
+
+function weigh(reading, text, about) {
+  if (!reading) return null;
+  if (reading.idle || (reading.kind === "question" && text.includes("?"))) {
+    const { actions } = interpretLocally(text, about);
+    if (actions.length && !actions.some(isHarmful)) return null;
+  }
+  const doubt = reading.kind !== "undo" && needsYes(text, [...reading.actions, ...reading.later.flatMap((entry) => entry.actions)], about);
+  return doubt ? { ...reading, doubt } : reading;
+}
+
+export const overBudget = (failures) => failures.length > 0 && failures.every((code) => code === "budget");
+
+export async function interpretWill(input, { sim, gateway = null, godModel = null, language = sim?.language ?? "es", selection = null, previous = null, pending = [], held = null, decree = false, patience } = {}) {
+  const text = String(input ?? "").trim();
+  const about = { sim, language, selection, previous, pending };
+  const failures = [];
+  const read = text && canRead(gateway, godModel) ? await readWish(text, { ...about, gateway, godModel, held, decree, patience, failures, accept: (reading) => weigh(reading, text, about) }) : null;
+  if (read) return read;
+  const capped = overBudget(failures) && { capped: true };
+  if (decree) return { ...localDecree(sim, text), ...capped };
+  const { missed, withheld, unasked, ...answer } = interpretLocally(input, about);
+  return { ...answer, ...capped };
+}
+
+function localDecree(sim, text) {
+  const ended = endedLaw(sim, text);
+  return { kind: "law", source: "local", note: null, memory: null, later: [], actions: [ended ? { power: "repeal", law: ended.id } : { power: "law", text }] };
+}

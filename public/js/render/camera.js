@@ -12,7 +12,7 @@ const typing = () => {
   return el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 };
 
-export function createCameraRig({ camera, element, getField, obstructs, poseOf, avatarPose, emit, onTap, onHover, claimDrag }) {
+export function createCameraRig({ camera, element, getField, obstructs, veils = obstructs, poseOf, avatarPose, emit, onTap, onHover, claimDrag }) {
   const god = {
     x: 36, z: 36, distance: 46, yaw: 0.55, tilt: 0,
     now: { x: 36, z: 36, distance: 62, yaw: 0.2, tilt: 0 },
@@ -33,6 +33,8 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
   const matrix = new Matrix4();
   const euler = new Euler(0, 0, 0, "YXZ");
   const focus = new Vector3(36, 0, 36);
+  const subject = new Vector3();
+  let reachOf = 1;
   let mode = "god";
   let blend = 1;
   let blendSpeed = 1;
@@ -48,6 +50,8 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
   let tracked = null;
   let turnTo = null;
   let autoTurn = false;
+  let portrait = null;
+  let aligning = 0;
   let nextLook = 0;
   const shift = { x: 0, y: 0, goalX: 0, goalY: 0 };
 
@@ -104,6 +108,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     const kind = kindOf(mode);
     turnTo = null;
     autoTurn = false;
+    aligning = 0;
     if (kind === "god") {
       god.yaw -= dx * 0.0058;
       god.tilt += dy * 0.0042;
@@ -297,7 +302,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     const head = ground(p.x, p.y) + 1;
     const open = (angle) => {
       for (let far = 0.8; far < god.distance; far += 0.5) {
-        if (obstructs(p.x + Math.sin(angle) * Math.cos(pitch) * far, head + Math.sin(pitch) * far, p.y + Math.cos(angle) * Math.cos(pitch) * far)) return false;
+        if (veils(p.x + Math.sin(angle) * Math.cos(pitch) * far, head + Math.sin(pitch) * far, p.y + Math.cos(angle) * Math.cos(pitch) * far)) return false;
       }
       return true;
     };
@@ -324,7 +329,10 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
       nextLook -= dt;
       if (autoTurn && nextLook <= 0) {
         nextLook = 1.2;
-        god.yaw = clearYaw(god.yaw, quarry);
+        const front = Math.atan2(Math.cos(quarry.facing), Math.sin(quarry.facing));
+        const turned = portrait === tracked && Math.abs(angleDelta(god.yaw, front)) > 1;
+        const wanted = turned ? god.yaw + angleDelta(god.yaw, front + 0.3) : god.yaw;
+        god.yaw = clearYaw(wanted, quarry);
       }
     } else tracked = null;
     god.drift.x = damp(god.drift.x, 0, 4.2, dt);
@@ -335,7 +343,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     n.x = damp(n.x, god.x, rate, dt);
     n.z = damp(n.z, god.z, rate, dt);
     n.distance = Math.exp(damp(Math.log(n.distance), Math.log(god.distance), 7, dt));
-    n.yaw = damp(n.yaw, god.yaw, 9, dt);
+    n.yaw = damp(n.yaw, god.yaw, tracked && autoTurn ? 2.6 : 9, dt);
     n.tilt = damp(n.tilt, god.tilt, 9, dt);
     const pitch = pitchFor(n.distance, n.tilt);
     n.y = damp(n.y ?? ground(n.x, n.z), ground(n.x, n.z), 6, dt);
@@ -357,6 +365,37 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     return faceYaw;
   };
 
+  const freeAlong = (origin, dx, dy, dz, length) => {
+    for (let d = 0.2; d <= length; d += 0.2) {
+      const y = origin.y + dy * d;
+      if (y < ground(origin.x + dx * d, origin.z + dz * d) + 0.16 || obstructs(origin.x + dx * d, y, origin.z + dz * d)) return Math.max(0, d - 0.3);
+    }
+    return length;
+  };
+
+  const ROUTES = [[0, 0], [0, 0.28], [0.35, 0.08], [-0.35, 0.08], [0, 0.55], [0.65, 0.2], [-0.65, 0.2], [0.35, 0.5], [-0.35, 0.5], [0, 0.85], [1, 0.4], [-1, 0.4]];
+  const evade = (state, origin, yaw, pitch, reach, dt, { busy = false, upright = false } = {}) => {
+    state.scan = (state.scan ?? 0) - dt;
+    if (state.scan <= 0) {
+      state.scan = 0.12;
+      let best = null;
+      for (const [turn, rise] of ROUTES) {
+        if (upright && turn) continue;
+        const p = Math.min(1.3, pitch + rise);
+        const free = freeAlong(origin, Math.sin(yaw + turn) * Math.cos(p), Math.sin(p), Math.cos(yaw + turn) * Math.cos(p), reach) / reach;
+        const kept = state.route && state.route[0] === turn && state.route[1] === rise ? 0.08 : 0;
+        const score = Math.min(free, 0.92) - (Math.abs(turn) * (busy ? 0.75 : 0.3) + rise * 0.24) + kept;
+        if (!best || score > best.score) best = { score, route: [turn, rise] };
+        if (free > 0.92) best.open = true;
+        if (turn === 0 && rise === 0 && free > 0.92) break;
+      }
+      state.route = best.open ? best.route : ROUTES[0];
+    }
+    state.turn = damp(state.turn ?? 0, state.route[0], 3.2, dt);
+    state.rise = damp(state.rise ?? 0, state.route[1], 3.2, dt);
+    return [yaw + state.turn, Math.min(1.35, pitch + state.rise)];
+  };
+
   const collide = (origin, target, dt, state) => {
     offset.subVectors(target, origin);
     const length = offset.length();
@@ -367,7 +406,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
       const x = origin.x + offset.x * d;
       const y = origin.y + offset.y * d;
       const z = origin.z + offset.z * d;
-      if (y < ground(x, z) + 0.16 || obstructs(x, y, z)) {
+      if (y < ground(x, z) + 0.16) {
         free = Math.max(0.3, d - 0.28);
         break;
       }
@@ -383,9 +422,9 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     const yaw = smoothFacing(p.facing, 1.9, dt);
     if (!orbit.touched) orbit.yaw = damp(orbit.yaw, 0.32, 0.7, dt);
     orbit.distanceNow = damp(orbit.distanceNow, orbit.distance, 7, dt);
-    const a = yaw + orbit.yaw;
-    pivot.set(p.x, p.height + 0.82, p.y);
-    goal.set(Math.sin(a) * Math.cos(orbit.pitch), Math.sin(orbit.pitch), Math.cos(a) * Math.cos(orbit.pitch)).multiplyScalar(orbit.distanceNow).add(pivot);
+    pivot.set(p.x, p.height + 0.82 * Math.max(0.6, p.size), p.y);
+    const [a, lift] = evade(orbit, pivot, yaw + orbit.yaw, orbit.pitch, orbit.distanceNow, dt, { busy: orbit.touched > 3 });
+    goal.set(Math.sin(a) * Math.cos(lift), Math.sin(lift), Math.cos(a) * Math.cos(lift)).multiplyScalar(orbit.distanceNow).add(pivot);
     const side = Math.min(0.45, orbit.distanceNow * 0.12);
     pivot.x += Math.cos(a) * side;
     pivot.z -= Math.sin(a) * side;
@@ -393,6 +432,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     aim(goal, pivot);
     pose.fov = 50;
     focus.set(p.x, p.height, p.y);
+    reachOf = p.size;
     return true;
   };
 
@@ -408,7 +448,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     bob += (p.speed ?? 0) * dt * 5.4;
     const stride = clamp((p.speed ?? 0) / 1.4);
     const bow = p.sleeping ? -0.62 : 0;
-    goal.set(p.x - Math.sin(yaw) * 0.1, p.height + 0.9 + bow + Math.abs(Math.sin(bob)) * 0.035 * stride, p.y - Math.cos(yaw) * 0.1);
+    goal.set(p.x - Math.sin(yaw) * 0.1 * p.size, p.height + 0.9 * p.size + bow * p.size + Math.abs(Math.sin(bob)) * 0.035 * stride, p.y - Math.cos(yaw) * 0.1 * p.size);
     goal.x += Math.cos(yaw) * Math.sin(bob) * 0.018 * stride;
     goal.z -= Math.sin(yaw) * Math.sin(bob) * 0.018 * stride;
     euler.set(look.pitch - 0.05 + (p.sleeping ? 0.9 : 0), yaw + look.yaw, Math.sin(bob) * 0.006 * stride);
@@ -424,6 +464,10 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     if (!p) return false;
     const form = AVATAR_FORMS[p.form] ?? AVATAR_FORMS.human;
     const size = form.height;
+    if (aligning > 0) {
+      aligning -= dt;
+      avatar.yaw = Math.atan2(-Math.cos(p.facing), -Math.sin(p.facing));
+    }
     const partner = turnTo && poseOf(turnTo);
     if (partner) {
       const heading = Math.atan2(p.x - partner.x, p.y - partner.y) + (size > 2 ? 0.4 : 0.72);
@@ -445,15 +489,19 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     } else {
       const reach = avatar.zoomNow * Math.sqrt(size) * (size > 2 ? 1.5 : 1);
       pivot.set(p.x, p.height + size * 0.84 + hover, p.y);
-      goal.set(Math.sin(avatar.yaw) * Math.cos(avatar.pitch), Math.sin(avatar.pitch), Math.cos(avatar.yaw) * Math.cos(avatar.pitch)).multiplyScalar(reach).add(pivot);
+      const [a, lift] = size > 2 ? [avatar.yaw, avatar.pitch] : evade(avatar, pivot, avatar.yaw, avatar.pitch, reach, dt, { upright: true });
+      goal.set(Math.sin(a) * Math.cos(lift), Math.sin(lift), Math.cos(a) * Math.cos(lift)).multiplyScalar(reach).add(pivot);
       const side = 0.34 * Math.sqrt(size) * smoothstep(0.6, 2, avatar.zoomNow);
-      pivot.x += Math.cos(avatar.yaw) * side;
-      pivot.z -= Math.sin(avatar.yaw) * side;
+      const right = freeAlong(pivot, Math.cos(a), 0, -Math.sin(a), side + 0.3) - 0.3;
+      avatar.side = damp(avatar.side ?? side, clamp(right, 0, side), 6, dt);
+      pivot.x += Math.cos(a) * avatar.side;
+      pivot.z -= Math.sin(a) * avatar.side;
       collide(pivot, goal, dt, avatar);
       aim(goal, pivot);
       pose.fov = 56 + clamp((p.speed ?? 0) / 10) * 6;
     }
     focus.set(p.x, p.height, p.y);
+    reachOf = size;
     sendMove(dt);
     return true;
   };
@@ -466,6 +514,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
       forward -= avatar.stick.dy;
     }
     const length = Math.hypot(right, forward);
+    if (length > 0.05) aligning = 0;
     if (length > 1) {
       right /= length;
       forward /= length;
@@ -492,6 +541,14 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
     },
     get kind() {
       return kindOf(mode);
+    },
+    get subject() {
+      const kind = kindOf(mode);
+      if (kind === "god" || kind === "eyes" || api.firstPerson || blend < 0.6) return null;
+      return subject.copy(focus).setY(focus.y + reachOf * 0.55);
+    },
+    get bulk() {
+      return reachOf;
     },
     get blend() {
       return blend;
@@ -538,6 +595,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
       if (kind === "avatar") {
         const p = avatarPose();
         if (p) avatar.yaw = Math.atan2(-Math.cos(p.facing), -Math.sin(p.facing));
+        aligning = 0.7;
         lastMove = "still";
       }
       from.position.copy(camera.position);
@@ -565,6 +623,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
       if (!p) return;
       api.lookAt(p.x, p.y, distance);
       tracked = id;
+      if (portrait !== id) portrait = null;
       autoTurn = true;
       nextLook = 0;
     },
@@ -574,6 +633,7 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
       if (!p || kindOf(mode) !== "god") return;
       god.yaw += angleDelta(god.yaw, Math.atan2(Math.cos(p.facing), Math.sin(p.facing)) + 0.3);
       god.tilt = 0;
+      portrait = id;
     },
     frame(x, y) {
       shift.goalX = x;
@@ -585,7 +645,10 @@ export function createCameraRig({ camera, element, getField, obstructs, poseOf, 
       god.now.y = undefined;
       clampTarget();
     },
-    look: (state) => Object.assign(avatar, state),
+    look(state) {
+      aligning = 0;
+      Object.assign(avatar, state);
+    },
     shake(amount) {
       shake = Math.min(1.2, shake + amount);
     },

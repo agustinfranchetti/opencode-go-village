@@ -27,6 +27,7 @@ export function chooseClip(tick, { item = null, seated = false } = {}) {
   if (tick.talkingTo || tick.speaking) return "talk";
   if (tick.pose && tick.pose !== "stand" && POSE_CLIPS[tick.pose]) {
     const clip = POSE_CLIPS[tick.pose];
+    if (tick.pose === "throw" && !["gather", "defend"].includes(tick.action)) return "toss";
     if (tick.pose === "walk" || tick.pose === "run") return "idle";
     if (clip === "sit" && tick.action === "relax" && seated) return "drink";
     return clip;
@@ -49,6 +50,7 @@ export function emotionOf(tick) {
   const lowest = Object.entries(needs).sort((a, b) => a[1] - b[1])[0];
   if (tick.alive === false) return null;
   if (tick.action === "flee" || tick.react === "flee") return "fear";
+  if (tick.ill) return "ill";
   if ((tick.health ?? 1) < 0.35) return "hurt";
   if (lowest && lowest[1] < 0.22) return { food: "hungry", energy: "tired", social: "lonely", purpose: "bored" }[lowest[0]] || null;
   return null;

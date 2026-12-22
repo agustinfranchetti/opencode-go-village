@@ -14,18 +14,19 @@ const local = new THREE.Vector3();
 
 const inverse = new THREE.Matrix4();
 
-const evaluated = new Pose();
-
 export class HumanActor {
-  constructor(spec, { material = actorMaterial(), depthMaterial = null } = {}) {
+  constructor(spec, { material = actorMaterial(), depthMaterial = null, bones = HUMAN_BONES, PoseType = Pose, build = buildBody, stride = gait } = {}) {
     this.group = new THREE.Group();
-    this.rig = createSkeleton(HUMAN_BONES);
+    this.rig = createSkeleton(bones);
+    this.build = build;
+    this.stride = stride;
     this.bones = this.rig.bones;
-    this.rest = HUMAN_BONES.map(([, , offset]) => new THREE.Vector3(...offset));
+    this.rest = bones.map(([, , offset]) => new THREE.Vector3(...offset));
     this.material = material;
     this.geometries = {};
-    this.pose = new Pose();
-    this.from = new Pose();
+    this.pose = new PoseType();
+    this.from = new PoseType();
+    this.evaluated = new PoseType();
     this.clip = "idle";
     this.clipTime = 0;
     this.fade = 1;
@@ -39,7 +40,7 @@ export class HumanActor {
     this.lookTarget = null;
     this.props = new Map();
     this.sway = { x: 0, z: 0, vx: 0, vz: 0, lastYaw: 0 };
-    this.ctx = { seed: 0, mood: 0.6, energy: 0.8, fear: 0, awe: 0, speed: 0, phase: 0, moving: false, carry: null, shoulder: null, lantern: false, speaking: false, tone: null, seated: false, footL: 0, footR: 0 };
+    this.ctx = { seed: 0, mood: 0.6, energy: 0.8, fear: 0, awe: 0, speed: 0, phase: 0, moving: false, carry: null, shoulder: null, lantern: false, speaking: false, tone: null, seated: false, footL: 0, footR: 0, stride };
     this.mesh = new THREE.SkinnedMesh(new THREE.BufferGeometry(), material);
     this.mesh.boundingSphere = BOUNDS;
     this.mesh.castShadow = true;
@@ -65,6 +66,7 @@ export class HumanActor {
   setSpec(spec, level = this.level) {
     this.spec = spec;
     this.ctx.seed = hash(spec.seed) % 97;
+    this.bones.head.scale.setScalar(spec.child ? 1.24 : 1);
     for (const g of Object.values(this.geometries)) g.dispose();
     this.geometries = {};
     this.level = null;
@@ -77,7 +79,7 @@ export class HumanActor {
 
   setLevel(level) {
     if (this.level === level) return;
-    this.geometries[level] ||= buildBody(this.spec, DETAIL[level]);
+    this.geometries[level] ||= this.build(this.spec, DETAIL[level]);
     this.mesh.geometry = this.geometries[level];
     this.level = level;
   }
@@ -116,7 +118,7 @@ export class HumanActor {
     const busyHands = clip.tool || clip.offhand;
     const shouldered = clip.moves && !ctx.carry ? ctx.shoulder : null;
     this.equip("tool", clip.tool || shouldered || null, this.sockets.right);
-    this.equip("offhand", clip.offhand || (ctx.lantern && !busyHands && !ctx.carry && (this.clip === "walk" || this.clip === "idle") ? "lantern" : null), this.sockets.left);
+    this.equip("offhand", clip.offhand || (ctx.lantern && !ctx.child && !busyHands && !ctx.carry && (this.clip === "walk" || this.clip === "idle") ? "lantern" : null), this.sockets.left);
     const showsCargo = ctx.carry && ["idle", "walk", "talk", "give"].includes(this.clip);
     this.equip("carry", showsCargo ? `cargo:${ctx.carry}` : null, this.sockets.carry);
     this.equip("furniture", clip.furniture || (this.clip === "eat" && ctx.seated ? "stump" : null), this.sockets.root);
@@ -132,7 +134,7 @@ export class HumanActor {
     this.clipTime += dt;
     const clip = CLIPS[this.clip];
     const { ctx } = this;
-    const g = gait(ctx.speed);
+    const g = this.stride(ctx.speed);
     const before = this.phase;
     if (ctx.moving) this.phase = (this.phase + g.cadence * dt) % 1;
     ctx.phase = this.phase;
@@ -151,6 +153,7 @@ export class HumanActor {
 
   animate(dt) {
     const clip = CLIPS[this.clip];
+    const { evaluated } = this;
     evaluated.reset();
     clip.run(evaluated, this.clipTime, this.ctx);
     this.fade = Math.min(1, this.fade + dt * this.fadeSpeed);
@@ -199,9 +202,9 @@ export class HumanActor {
   }
 
   express(dt) {
-    const { face, bones, rest, pose } = this;
+    const { face, bones, rest, pose, ctx } = this;
     const target = pose.face;
-    const talking = this.clip === "talk" || this.clip === "speak" || this.clip === "teach";
+    const talking = this.clip === "talk" || this.clip === "speak" || this.clip === "teach" || ctx.speaking;
     for (const k in face) face[k] = approach(face[k], target[k], k === "open" || k === "wide" ? (talking ? 34 : 16) : 9, dt);
     const smile = clamp(face.smile, -1, 1);
     const open = clamp(face.open, 0, 1);

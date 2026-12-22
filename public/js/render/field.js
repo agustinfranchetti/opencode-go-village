@@ -249,7 +249,7 @@ export class Field {
         const g = gy * c + gx;
         const o = j * n + i;
         heightData[o] = DataUtils.toHalfFloat(this.gridHeight(i * STEP - TEXTURE_MARGIN, j * STEP - TEXTURE_MARGIN));
-        maskData[o * 4] = this.splatB[g * 4 + 3];
+        maskData[o * 4] = this.splatB[g * 4 + 3] * (1 - smoothstep(0.2, 0.38, 1 - this.normals[g * 3 + 1]));
         maskData[o * 4 + 1] = this.splatA[g * 4 + 2];
         maskData[o * 4 + 2] = this.splatA[g * 4 + 1];
         maskData[o * 4 + 3] = clamp(this.splatB[g * 4] + this.splatB[g * 4 + 2], 0, 255);

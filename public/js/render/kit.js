@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Color, Euler, IcosahedronGeometry, Matrix4, Quaternion, Vector3 } from "three";
+import { BufferAttribute, BufferGeometry, Color, Euler, IcosahedronGeometry, Matrix4, OctahedronGeometry, Quaternion, Vector3 } from "three";
 import { createRng } from "/shared/rng.js";
 import { hash2 } from "./noise.js";
 
@@ -31,12 +31,13 @@ const tint = new Color();
 
 const spheres = new Map();
 function sphereTemplate(detail) {
-  if (!spheres.has(detail)) spheres.set(detail, new IcosahedronGeometry(1, detail).attributes.position.array);
+  if (!spheres.has(detail)) spheres.set(detail, (detail < 0 ? new OctahedronGeometry(1, 0) : new IcosahedronGeometry(1, detail)).attributes.position.array);
   return spheres.get(detail);
 }
 
 export class Kit {
-  constructor(seed = 1) {
+  constructor(seed = 1, coarse = false) {
+    this.coarse = coarse;
     this.rng = createRng(seed);
     this.position = [];
     this.normal = [];
@@ -177,6 +178,7 @@ export class Kit {
 
   tube(x, y, z, bottom, top, h, sides, color, mat = MAT.plain, { rx = 0, ry = 0, rz = 0, cap = true, flat = false } = {}) {
     this.begin(color, mat);
+    if (this.coarse) sides = Math.max(3, Math.ceil(sides * 0.5));
     this.push(x, y, z, ry, rx, rz);
     const ring = (r, py) =>
       Array.from({ length: sides + 1 }, (_, i) => {
@@ -216,7 +218,7 @@ export class Kit {
 
   blob(x, y, z, rx, ry, rz, color, mat = MAT.plain, { detail = 1, rough = 0, flat = false, seed = 1 } = {}) {
     this.begin(color, mat);
-    const source = sphereTemplate(detail);
+    const source = sphereTemplate(this.coarse ? Math.max(-1, detail - 1) : detail);
     const points = [];
     for (let i = 0; i < source.length; i += 3) {
       const v = new Vector3(source[i], source[i + 1], source[i + 2]);

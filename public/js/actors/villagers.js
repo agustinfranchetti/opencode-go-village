@@ -14,6 +14,7 @@ const LEVELS = { high: [7, 26], medium: [5, 18], low: [3, 11] };
 const ANIMATION_RANGE = { high: [34, 70], medium: [24, 50], low: [14, 32] };
 const NODE_ITEMS = { tree: "wood", rock: "stone", berry: "berries" };
 const HEAD_HEIGHT = { sleep: 0.2, sit: 0.68, drink: 0.68, kneel: 0.6, pray: 0.65, die: 0.15, cower: 0.6 };
+const GRIEVING = new Set(["funeral", "visit"]);
 const SEAT_KINDS = new Set(["tavern", "campfire", "market", "townhall"]);
 
 const point = new THREE.Vector3();
@@ -22,6 +23,8 @@ const segment = new THREE.Vector3();
 const sphere = new THREE.Sphere();
 const frustum = new THREE.Frustum();
 const matrix = new THREE.Matrix4();
+
+const sizeOf = (villager) => clamp(villager.tick.size ?? villager.citizen.size ?? (villager.citizen.age < 18 ? 0.38 + 0.62 * (villager.citizen.age / 18) : 1), 0.4, 1);
 
 function tradeWork(trades, citizen) {
   return trades.find((trade) => trade.id === citizen.tradeId)?.work || null;
@@ -86,6 +89,8 @@ export function createVillagers({ scene, heightAt, camera, quality = "high", act
   let hoveredId = null;
   let held = null;
   let followed = null;
+  let elbow = 0.34;
+  let speakers = 0;
   let level = quality;
   let frame = 0;
   let listener = null;
@@ -160,7 +165,11 @@ export function createVillagers({ scene, heightAt, camera, quality = "high", act
 
   function event(e) {
     const from = villagers.get(e.from);
-    if (e.type === "say" && from) from.speech = { until: now + clamp(1.4 + (e.text || "").length * 0.055, 1.8, 9), tone: e.tone || null };
+    if (e.type === "say" && from) {
+      from.speech = { until: now + clamp(1.4 + (e.text || "").length * 0.055, 1.8, 9), since: now, tone: e.tone || null, to: e.to ?? null };
+      const to = villagers.get(e.to);
+      if (to) to.heard = { until: now + 9, tone: e.tone || null };
+    }
     if (e.type === "playerSay") {
       const to = villagers.get(e.to);
       if (to && !avatar?.active) to.skyUntil = now + 5;
@@ -203,16 +212,21 @@ export function createVillagers({ scene, heightAt, camera, quality = "high", act
     if (wanted && typeof wanted === "object" && Number.isFinite(wanted.x)) return target.set(wanted.x, groundAt(wanted.x, wanted.y) + 0.8, wanted.y);
     const focus = (typeof wanted === "string" && wanted) || t.talkingTo;
     if ((focus === "player" || focus === "avatar" || (t.react && t.react !== "ignore")) && avatar?.active) return avatarHead(target);
-    if (focus && villagers.has(focus)) return villagers.get(focus).head(target);
+    if (focus && villagers.has(focus)) {
+      const away = villager.speech.until > now ? Math.sin(now * 0.9 + villager.frame * 2.1) > 0.82 : Math.sin(now * 0.53 + villager.frame * 1.7) > 0.93;
+      if (!away) return villagers.get(focus).head(target);
+      const side = villager.frame % 2 ? 0.9 : -0.9;
+      return target.set(villager.track.x + Math.cos(villager.track.facing + side) * 2, (villager.ground ?? 0) + (villager.frame % 3 ? 0.5 : 1.3), villager.track.y + Math.sin(villager.track.facing + side) * 2);
+    }
     if (avatar?.active && t.react !== "ignore" && Math.hypot(avatar.x - villager.track.x, avatar.y - villager.track.y) < 7 && Math.sin(now * 0.7 + villager.frame) > -0.2) return avatarHead(target);
     if (villager.distance > 26) return null;
     if (now > villager.glance.until) {
       villager.glance = { until: now + 2.2 + (hash(`${villager.id}${Math.floor(now)}`) % 40) / 10, id: null };
-      if (hash(`${Math.floor(now)}${villager.id}`) % 3) {
+      if (hash(`${Math.floor(now)}${villager.id}`) % 3 || speakers) {
         let best = 4.5;
         for (const other of villagers.values()) {
           if (other === villager || other.presence < 0.5) continue;
-          const d = Math.hypot(other.track.x - villager.track.x, other.track.y - villager.track.y);
+          const d = Math.hypot(other.track.x - villager.track.x, other.track.y - villager.track.y) * (other.speech.until > now ? 0.4 : 1);
           if (d < best) [best, villager.glance.id] = [d, other.id];
         }
       }
@@ -343,14 +357,15 @@ export function createVillagers({ scene, heightAt, camera, quality = "high", act
     villager.distance = camera.position.distanceTo(group.position) * Math.tan(((camera.fov || 45) * Math.PI) / 360) * 2;
     const wantedPresence = t.inside || villager.grave || hiddenId === villager.id ? 0 : 1;
     villager.presence = hiddenId === villager.id ? 0 : approach(villager.presence, wantedPresence, 9, dt);
-    const inFace = camera.position.distanceTo(point.copy(group.position).setY(group.position.y + 0.82)) < 0.34;
+    const inFace = camera.position.distanceTo(point.copy(group.position).setY(group.position.y + 0.82)) < elbow;
     group.visible = villager.presence > 0.04 && !inFace;
     if (!group.visible) {
       if (villager.line) villager.line.visible = false;
       return;
     }
     const readable = 1 + 0.42 * smooth(24, 75, villager.distance);
-    group.scale.setScalar(villager.spec.height * readable * Math.min(1, villager.presence));
+    villager.size = approach(villager.size ?? sizeOf(villager), sizeOf(villager), 1.5, dt);
+    group.scale.setScalar(villager.spec.height * villager.size * readable * Math.min(1, villager.presence));
     const yaw = yawOf(track.facing);
     group.rotation.set(isHeld ? (held.swingZ ?? 0) * 0.5 : 0, yaw, isHeld ? -(held.swingX ?? 0) * 0.5 : 0, "XZY");
 
@@ -362,7 +377,10 @@ export function createVillagers({ scene, heightAt, camera, quality = "high", act
     ctx.moving = track.speed > 0.12;
     ctx.speed = track.speed / group.scale.y;
     ctx.speaking = talking;
-    ctx.tone = talking ? villager.speech.tone : null;
+    ctx.tone = talking ? villager.speech.tone : villager.heard?.until > now ? villager.heard.tone : null;
+    ctx.ill = t.ill || villager.citizen.illness ? 1 : 0;
+    ctx.grief = GRIEVING.has(villager.citizen.task?.action) ? 1 : 0;
+    ctx.child = villager.spec.child;
     ctx.carry = t.carry || null;
     ctx.lantern = light < 0.32;
     if (villager.pending-- <= 0) {
@@ -445,11 +463,14 @@ export function createVillagers({ scene, heightAt, camera, quality = "high", act
     if (state.avatar) avatar = state.avatar;
     if (typeof state.light === "number") light = state.light;
     const target = view?.mode?.follow;
+    elbow = state.mode === "avatar" && !state.firstPerson ? 1 : 0.34;
     followed = target && state.mode === "follow" && state.focus ? { id: target, x: state.focus.x, y: state.focus.z } : null;
     halos.begin();
     lights.begin();
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    speakers = 0;
+    for (const villager of villagers.values()) if (villager.speech.until > now) speakers++;
     for (const villager of villagers.values()) updateOne(villager, step);
     chooseLevels();
     markers();

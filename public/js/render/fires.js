@@ -86,10 +86,12 @@ void main() {
   vec2 p = vUv * 2.0 - 1.0;
   float n = texture2D(uNoise, vUv * 0.11 + vNature.xy).g;
   float shape = smoothstep(1.0, 0.1, length(p) + (n - 0.5) * 0.9);
-  float alpha = shape * smoothstep(0.0, 0.12, vAge) * pow(1.0 - vAge, 1.6) * 0.4 * vNature.z;
+  float soot = step(1.0, vNature.w - 0.1);
+  float alpha = shape * smoothstep(0.0, 0.12, vAge) * pow(1.0 - vAge, 1.6) * min(0.4 * vNature.z, 0.72);
   vec3 light = uSkyLow * 0.62 + uSunColor * 0.13 * (0.6 + 0.4 * p.y);
   vec3 color = light * mix(0.55, 1.0, n) * vec3(0.98, 0.96, 0.95);
-  color += vec3(1.0, 0.42, 0.12) * uNight * (1.0 - vAge) * (1.0 - vAge) * vNature.w * 0.5;
+  color *= mix(1.0, 0.24 + vAge * 0.35, soot);
+  color += vec3(1.0, 0.42, 0.12) * max(uNight, soot * 0.5) * (1.0 - vAge) * (1.0 - vAge) * vNature.w * 0.5;
   gl_FragColor = vec4(color, alpha);
   #include <fog_fragment>
 }

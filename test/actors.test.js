@@ -230,6 +230,33 @@ test("indoors, hidden and held villagers are drawn accordingly", () => {
   assert.ok(actors.villagers.positionOf("v4").distanceTo(new THREE.Vector3(30, 0, 30)) < 1.2);
 });
 
+test("children are small, bare-chinned and grow without being rebuilt", () => {
+  const { actors, snapshot, run } = village();
+  const child = { ...snapshot.citizens[3], age: 6, look: { ...snapshot.citizens[3].look, beard: "full" } };
+  const spec = describeVillager(child);
+  assert.equal(spec.child, true);
+  assert.equal(spec.beard, "none");
+  assert.deepEqual(describeVillager({ ...child, age: 7 }), spec);
+  actors.villagers.patch({ citizens: [child] });
+  run(3, forced(child.id, { size: 0.59 }));
+  const small = actors.villagers.headOf(child.id).y;
+  run(3, forced(child.id, { size: 1 }));
+  assert.ok(small < actors.villagers.headOf(child.id).y * 0.7);
+});
+
+test("illness shows on the skin and in the mood, and unknown poses are tolerated", () => {
+  const { scene, actors, snapshot, run, send } = village();
+  const patient = snapshot.citizens[2];
+  assert.notEqual(describeVillager({ ...patient, illness: { severity: 0.5 } }).skin, describeVillager(patient).skin);
+  assert.equal(emotionOf({ ill: true, needs: { food: 0.9 } }), "ill");
+  assert.equal(chooseClip({ pose: "throw", action: "help_build", step: "work" }), "toss");
+  assert.equal(chooseClip({ pose: "throw", action: "gather", step: "work" }), "hurl");
+  run(1, forced(patient.id, { ill: true, pose: "levitate", action: "exorcise", step: "work" }));
+  for (const type of ["tale", "birth", "fire", "funeral", "never-heard-of"]) send({ type, kind: type, from: patient.id, building: "b1", text: "x" });
+  run(1);
+  finite(scene);
+});
+
 test("a ray through a villager picks exactly that villager", () => {
   const { actors, run } = village();
   run(1);
@@ -350,6 +377,15 @@ test("bubbles on the same spot move apart", () => {
   const placed = boxes.map((b, i) => ({ ...b, x: b.x + laid[i].dx, y: b.y - laid[i].shift, fits: laid[i].fits })).filter((b) => b.fits);
   assert.ok(placed.length >= 4);
   for (const a of placed) for (const b of placed) if (a !== b) assert.ok(Math.abs(a.x - b.x) >= 160 || Math.abs(a.y - b.y) >= 42);
+});
+
+test("bubbles leave other people's faces in sight", () => {
+  const faces = [{ owner: "b", x: 400, y: 330, r: 30 }];
+  const [other] = settle([{ x: 400, y: 380, w: 160, h: 60, owner: "a" }], { width: 1200, faces });
+  const box = { left: 400 + other.dx - 80, right: 400 + other.dx + 80, top: 380 - other.shift - 60, bottom: 380 - other.shift };
+  assert.ok(other.fits && (box.right <= 370 || box.left >= 430 || box.bottom <= 300 || box.top >= 360));
+  const [own] = settle([{ x: 400, y: 380, w: 160, h: 60, owner: "b" }], { width: 1200, faces });
+  assert.deepEqual([own.dx, own.shift], [0, 0]);
 });
 
 test("walls between the eye and a head are noticed", () => {

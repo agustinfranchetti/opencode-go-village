@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
+import { Vector3 } from "three";
 import { BUILDING_KINDS, BUILDINGS, TERRAIN } from "../src/shared/content.js";
 import { daylight, makeSnapshot, makeTickState } from "./fixtures/snapshot.js";
 
@@ -13,6 +14,9 @@ register(`data:text/javascript,${encodeURIComponent(hook)}`);
 const { Field } = await import("../public/js/render/field.js");
 const { buildModel, facingOf } = await import("../public/js/render/models.js");
 const { createBuildings, progressOf } = await import("../public/js/render/buildings.js");
+
+const { Pace, tierFor } = await import("../public/js/render/gauge.js");
+const { chunkIndex } = await import("../public/js/render/terrain.js");
 
 const snapshot = makeSnapshot();
 const { world } = snapshot;
@@ -118,5 +122,88 @@ test("ghosts refuse water, roads and occupied ground", () => {
   assert.equal(buildings.canPlace("house", 54, 12), false);
   assert.equal(buildings.canPlace("house", world.buildings[2].x, world.buildings[2].y), false);
   assert.equal(buildings.canPlace("house", 12, 45), true);
+  buildings.dispose();
+});
+
+test("the graphics tier follows the machine", () => {
+  assert.equal(tierFor("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))"), "low");
+  assert.equal(tierFor("Intel(R) HD Graphics 4000"), "low");
+  assert.equal(tierFor("Intel(R) Iris(R) Xe Graphics"), "medium");
+  assert.equal(tierFor("Intel(R) UHD Graphics 620"), "medium");
+  assert.equal(tierFor("Apple M2"), "high");
+  assert.equal(tierFor("NVIDIA GeForce RTX 3060"), "high");
+  assert.equal(tierFor(""), "medium");
+});
+
+const play = (pace, seconds, frame, gpu = null) => {
+  const steps = [];
+  for (let t = 0; t < seconds; t += frame) {
+    const step = pace.observe(frame, gpu);
+    if (step) steps.push(step);
+  }
+  return steps;
+};
+
+test("quality yields pixels first, then a tier, and never flaps", () => {
+  const steady = new Pace("medium");
+  assert.deepEqual(play(steady, 20, 1 / 60, 12), []);
+  const slow = new Pace("high");
+  const steps = play(slow, 40, 1 / 32, 30);
+  assert.equal(steps[0].tier, "high");
+  assert.ok(steps[0].scale < 1);
+  assert.ok(steps.some((step) => step.tier === "medium"));
+  const eager = new Pace("medium");
+  assert.equal(play(eager, 14, 1 / 60, 4).at(-1).tier, "high");
+  assert.equal(play(eager, 6, 1 / 40, 24)[0].tier, "medium");
+  assert.ok(play(eager, 120, 1 / 60, 4).every((step) => step.tier !== "high"));
+});
+
+test("terrain chunks of different detail share their borders without gaps", () => {
+  const count = 97;
+  const area = (index) => {
+    let sum = 0;
+    for (let i = 0; i < index.length; i += 3) {
+      const [a, b, c] = [index[i], index[i + 1], index[i + 2]].map((v) => [v % count, Math.floor(v / count)]);
+      const twice = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+      assert.ok(twice < 0, "a triangle faces down");
+      sum -= twice / 2;
+    }
+    return sum;
+  };
+  for (const sides of [[1, 1, 1, 1], [4, 1, 2, 4], [2, 4, 4, 2]]) assert.equal(area(chunkIndex(count, 0, 0, 1, sides)), 48 * 48);
+  const fine = new Set(chunkIndex(count, 0, 0, 1, [1, 1, 1, 4]));
+  const border = [...fine].filter((v) => v % count === 48).map((v) => Math.floor(v / count));
+  assert.ok(border.every((y) => y % 4 === 0));
+});
+
+test("fire, damage and the camera's veil change how a building is drawn", () => {
+  let emitters = null;
+  const buildings = createBuildings(makeField(), { onEmitters: (value) => (emitters = value) });
+  buildings.init(world.buildings);
+  const step = (seconds) => {
+    for (let t = 0; t < seconds; t += 0.05) buildings.update(0.05, { hour: 12, night: 0 });
+  };
+  step(1);
+  const house = world.buildings.find((b) => b.kind === "house" && b.status === "done");
+  const calm = emitters.fires.length;
+  buildings.upsert({ ...house, fire: 0.8, char: 0.5 });
+  step(3);
+  assert.ok(emitters.fires.length > calm);
+  assert.ok(buildings.records.get(house.id).uniforms.uHarm.value.x > 0.3);
+  buildings.upsert({ ...house, status: "site", damaged: true, labor: 10, laborDone: 4, delivered: house.need ?? {} });
+  step(1);
+  assert.equal(emitters.fires.length, calm);
+  buildings.upsert(house);
+  step(12);
+  assert.ok(buildings.records.get(house.id).uniforms.uHarm.value.x < 0.01);
+  const y = buildings.records.get(house.id).root.position.y + 0.8;
+  const middle = house.y + house.h / 2;
+  const eye = new Vector3(house.x - 2, y, middle);
+  buildings.veil(eye, new Vector3(house.x + house.w + 2, y, middle));
+  step(1);
+  assert.ok(buildings.records.get(house.id).uniforms.uHarm.value.y > 0.9);
+  buildings.veil(eye, null);
+  step(2);
+  assert.ok(buildings.records.get(house.id).uniforms.uHarm.value.y < 0.01);
   buildings.dispose();
 });

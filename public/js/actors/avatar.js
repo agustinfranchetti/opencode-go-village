@@ -3,8 +3,10 @@ import { createGlow } from "./fx/glow.js";
 import { lightsFor } from "./fx/lights.js";
 import { linkEffects, shakerOf } from "./fx/link.js";
 import { HumanActor, approach, wrap } from "./rig/actor.js";
+import { COLOSSUS_BONES, ColossusPose, buildColossus, buildFirmament, colossalStride, firmamentMaterial } from "./rig/colossus.js";
 import { clamp, lerp, smooth } from "./rig/builder.js";
 import { createActorMaterial } from "./rig/material.js";
+import { createProp } from "./rig/props.js";
 import { yawOf } from "./track.js";
 
 const ACT_CLIPS = {
@@ -16,13 +18,14 @@ const SCALE = { human: 1.04, giant: 4.1, light: 1.45 };
 const TALL = { human: 1, giant: 4, light: 1.6 };
 const point = new THREE.Vector3();
 const spot = new THREE.Vector3();
+const tilt = new THREE.Quaternion();
+const lean = new THREE.Euler();
 
 const TRAVELLER = {
-  seed: "the-stranger", skin: "#e0ac84", hair: "#2b1d14", hairStyle: "short", beard: "none", outfit: "coat", main: "#34486b", second: "#c9a961", pants: "#3a3530", accent: "#e9c46a",
-  eye: "#d9a62e", hat: null, cloak: true, work: null, age: 33, lashes: false, build: 1, height: 1, jaw: 0.95, nose: 0, browThick: 0.006, freckles: false, ear: 1,
+  seed: "the-stranger", skin: "#d9a37a", hair: "#efe9dc", hairStyle: "short", beard: "short", outfit: "tunic", main: "#33568c", second: "#c9a961", pants: "#4a3a30", accent: "#c4392f", cloth: "#efe4cb",
+  eye: "#e0a92c", hat: null, traveller: true, work: null, age: 48, lashes: false, build: 1, height: 1, jaw: 0.95, nose: 0, browThick: 0.008, freckles: false, ear: 1,
 };
-const COLOSSUS = { ...TRAVELLER, seed: "the-colossus", outfit: "robe", cloak: false, cape: false, hat: "circlet", hairStyle: "long", beard: "none", build: 1.05, main: "#8899ff", accent: "#ffffff" };
-const RADIANT = { ...TRAVELLER, seed: "the-light", outfit: "robe", cloak: false, main: "#f3e6cf", accent: "#ffcf70", hair: "#e8c583", skin: "#f6dcc4", eye: "#4b8fd0", hat: null, hairStyle: "long", beard: "none", lashes: true, build: 0.92 };
+const RADIANT = { ...TRAVELLER, seed: "the-light", outfit: "robe", traveller: false, age: 30, main: "#f3e6cf", accent: "#ffcf70", hair: "#e8c583", skin: "#f6dcc4", eye: "#4b8fd0", hat: null, hairStyle: "long", beard: "none", lashes: true, build: 0.92 };
 
 const NOISE = `
   #ifndef saturate
@@ -64,35 +67,6 @@ function spiritMaterial(fragment, uniforms, options = {}) {
     ...options,
   });
 }
-
-const colossusMaterial = () => spiritMaterial(`
-  float starLayer(vec2 uv, float scale, float density) {
-    vec2 g = uv * scale; vec2 id = floor(g); vec2 f = fract(g) - 0.5;
-    float h = cellHash(vec3(id, scale));
-    vec2 offset = vec2(fract(h * 34.7), fract(h * 71.3)) - 0.5;
-    float d = length(f - offset * 0.7);
-    float twinkle = 0.55 + 0.45 * sin(uTime * (1.0 + h * 4.0) + h * 40.0);
-    return step(1.0 - density, h) * smoothstep(0.09, 0.0, d) * twinkle;
-  }
-  void main() {
-    vec3 n = normalize(vNormalView); vec3 v = normalize(vView);
-    float facing = saturate(dot(n, v));
-    float rim = pow(1.0 - facing, 2.4);
-    vec2 sky = gl_FragCoord.xy / 900.0 + vec2(uTime * 0.004, 0.0);
-    float cloud = softNoise(vRest * 7.0 + vec3(0.0, -uTime * 0.12, uTime * 0.05)) * 0.6 + softNoise(vRest * 17.0 + uTime * 0.08) * 0.4;
-    vec3 deep = mix(vec3(0.012, 0.018, 0.075), vec3(0.075, 0.03, 0.2), smoothstep(0.3, 0.75, cloud));
-    deep = mix(deep, vec3(0.05, 0.28, 0.42), smoothstep(0.58, 0.95, cloud) * 0.75);
-    float stars = starLayer(sky, 26.0, 0.4) * 1.5 + starLayer(sky + 3.1, 52.0, 0.35) + starLayer(sky + 7.7, 95.0, 0.3) * 0.6;
-    vec3 rimTint = mix(vec3(0.35, 0.6, 1.5), vec3(1.5, 1.05, 0.45), saturate(uPulse + vRest.y * 0.35));
-    vec3 color = deep + stars * vec3(1.0, 0.96, 0.85) * (0.4 + facing) + rim * rimTint * (1.35 + uPulse);
-    color += vTone * vSurface.y * 0.6 * vec3(1.0, 0.85, 0.5);
-    float eye = step(vSurface.x, 0.15) * step(0.03, vSurface.y);
-    color = mix(color, mix(vec3(0.5, 0.75, 1.9), vec3(2.5, 2.1, 1.35), smoothstep(0.1, 0.8, vTone.r)), eye);
-    float fade = smoothstep(-0.02, 0.35, vRest.y) * 0.35 + 0.5;
-    gl_FragColor = vec4(color, saturate(fade + rim * 0.5 + stars * 0.4 + eye) * uPresence);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }`, {});
 
 const radiantMaterial = () => spiritMaterial(`
   void main() {
@@ -214,29 +188,37 @@ function buildForm(form) {
     actor.staff = true;
     return { actor, extras: [], materials: [] };
   }
-  const giant = form === "giant";
-  const material = giant ? colossusMaterial() : radiantMaterial();
-  const actor = new HumanActor(giant ? COLOSSUS : RADIANT, { material });
+  if (form === "giant") return buildGiant();
+  const material = radiantMaterial();
+  const actor = new HumanActor(RADIANT, { material });
   actor.propMaterial = material;
   actor.setLevel("near");
-  actor.mesh.castShadow = giant;
+  actor.mesh.castShadow = false;
   actor.mesh.receiveShadow = false;
   const primer = twinMesh(actor);
-  const extras = [];
-  if (giant) {
-    const crown = haloMesh(0.24, 0.008, 12);
-    crown.position.set(0, 0.17, -0.1);
-    actor.bones.head.add(crown);
-    extras.push(crown);
-  } else {
-    const wings = [wingMesh(1), wingMesh(-1)];
-    for (const wing of wings) actor.bones.chest.add(wing);
-    const halo = haloMesh(0.22, 0.012, 24);
-    halo.position.set(0, 0.16, -0.13);
-    actor.bones.head.add(halo);
-    extras.push(...wings, halo);
-  }
+  const wings = [wingMesh(1), wingMesh(-1)];
+  for (const wing of wings) actor.bones.chest.add(wing);
+  const halo = haloMesh(0.22, 0.012, 24);
+  halo.position.set(0, 0.16, -0.13);
+  actor.bones.head.add(halo);
+  const extras = [...wings, halo];
   return { actor, primer, extras, materials: [material, ...extras.map((mesh) => mesh.material)] };
+}
+
+function buildGiant() {
+  const material = createActorMaterial({ rim: 1.9 });
+  const actor = new HumanActor({ seed: "the-colossus" }, { material, bones: COLOSSUS_BONES, PoseType: ColossusPose, build: buildColossus, stride: colossalStride });
+  actor.setLevel("near");
+  actor.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.6, 0), 1.5);
+  const cloak = new THREE.SkinnedMesh(buildFirmament(), firmamentMaterial());
+  cloak.boundingSphere = actor.mesh.boundingSphere;
+  cloak.bind(actor.rig.skeleton, actor.mesh.bindMatrix);
+  cloak.castShadow = cloak.receiveShadow = true;
+  actor.group.add(cloak);
+  const crown = haloMesh(0.19, 0.006, 24);
+  crown.position.set(0, 0.12, -0.12);
+  actor.bones.head.add(crown);
+  return { actor, extras: [cloak, crown], materials: [cloak.material, crown.material], glow: material.userData.glow, cloak: cloak.material.uniforms };
 }
 
 export function createAvatarActor({ scene, heightAt, camera, quality = "high", actors = null, view: stage = null, effects = linkEffects(actors), onShake = shakerOf(stage), onStep = null }) {
@@ -367,12 +349,13 @@ export function createAvatarActor({ scene, heightAt, camera, quality = "high", a
     const night = 1 - light;
     if (form === "human") {
       if (visible > 0.1) {
-        halos.halo(place.x, place.ground + 0.62, place.y, 2 * breathe, "#ffcf80", (0.03 + night * 0.1 + pulse * 0.15) * visible);
+        halos.halo(place.x, place.ground + 0.62, place.y, 2 * breathe, "#ffcf80", (0.05 + night * 0.1 + pulse * 0.15) * visible);
         halos.pool(place.x, place.ground + 0.05, place.y, 2.6 * breathe, "#ffc56b", (0.015 + night * 0.16 + pulse * 0.2) * visible);
         if (entry.actor.props.get("tool")?.name === "staff") {
-          entry.actor.toolTip(point, 0.52);
-          halos.halo(point.x, point.y, point.z, 0.75 * breathe, "#ffd68a", (0.22 + night * 0.5 + pulse * 0.5) * visible);
-          lights.request(point.x, point.y, point.z, "#ffd08a", 0.6 + night * 2.2 + pulse * 3, 6.5, 3);
+          entry.beacon.updateWorldMatrix(true, false);
+          point.set(0, -0.086, 0).applyMatrix4(entry.beacon.matrixWorld);
+          halos.halo(point.x, point.y, point.z, 0.75 * breathe, "#ffd68a", (0.2 + night * 0.2 + pulse * 0.5) * visible);
+          lights.request(point.x + Math.cos(place.facing) * 0.35, point.y + 0.1, point.z + Math.sin(place.facing) * 0.35, "#ffd08a", 0.4 + night * 1.2 + pulse * 2.5, 7.5, 3);
         }
       } else if (firstPerson && night > 0.3) lights.request(place.x, place.ground + 1.1, place.y, "#ffd08a", night * 1.6, 7, 3);
       return;
@@ -424,12 +407,17 @@ export function createAvatarActor({ scene, heightAt, camera, quality = "high", a
       ctx.tone = "warm";
       const acting = actUntil > now && !(ctx.moving && actUntil - now < (ACT_SECONDS[actName] || 1) - 0.35);
       const floating = state.form === "light";
-      const clip = acting ? ACT_CLIPS[actName] : floating ? "float" : ctx.moving ? "walk" : "idle";
+      const giant = state.form === "giant";
+      const clip = acting ? ACT_CLIPS[actName] : floating ? "float" : ctx.moving ? (giant ? "march" : "walk") : giant ? "loom" : "idle";
       actor.setClip(clip);
       actor.updateProps();
       if (actor.staff && !ctx.carry && ["idle", "walk", "talk", "beckon", "shout"].includes(clip)) {
         actor.equip("tool", "staff", actor.sockets.right);
         actor.gripStaff = true;
+        entry.beacon ||= createProp("beacon");
+        const staff = actor.props.get("tool");
+        if (entry.beacon.parent !== staff) staff.add(entry.beacon);
+        entry.beacon.castShadow = false;
       } else actor.gripStaff = false;
       actor.lookTarget = view.gaze || null;
       actor.advance(step, null, (side, run) => {
@@ -443,8 +431,11 @@ export function createAvatarActor({ scene, heightAt, camera, quality = "high", a
         } else effects?.footstep?.(place.x, place.ground, place.y, run);
       });
       actor.animate(step);
-      if (actor.gripStaff) holdStaff(actor, clip);
-      const crowding = camera.position.distanceTo(spot.set(place.x, place.ground + 0.7 * scale, place.y)) < 0.95 * scale;
+      if (actor.gripStaff) {
+        holdStaff(actor, clip);
+        hang(entry.beacon, group, actor);
+      }
+      const crowding = camera.position.distanceTo(spot.set(place.x, place.ground + 0.7 * scale, place.y)) < (state.form === "giant" ? 0.6 : 0.95) * scale;
       const bodily = !firstPerson && !crowding;
       actor.mesh.visible = bodily;
       if (entry.primer) entry.primer.visible = bodily;
@@ -452,13 +443,27 @@ export function createAvatarActor({ scene, heightAt, camera, quality = "high", a
       for (const prop of actor.props.values()) prop.visible = bodily;
       for (const material of entry.materials) {
         material.uniforms.uTime.value = now;
-        material.uniforms.uPresence.value = emerge;
+        if (material.uniforms.uPresence) material.uniforms.uPresence.value = emerge;
         material.uniforms.uPulse.value = pulse;
+      }
+      if (entry.cloak) {
+        entry.cloak.uGust.value = approach(entry.cloak.uGust.value, clamp(place.speed * 0.14), 3, step);
+        entry.glow.value = 0.62 + light * 0.38 + pulse * 0.8;
       }
       auras(entry, step);
     }
     halos.end();
     lights.end();
+  }
+
+  const level = new THREE.Quaternion();
+  function hang(beacon, group, actor) {
+    beacon.position.set(0, 0.538, 0.092);
+    beacon.parent.updateWorldMatrix(true, false);
+    beacon.parent.getWorldQuaternion(level).invert();
+    const stride = Math.min(1, place.speed * 0.4);
+    const swing = Math.sin(actor.phase * Math.PI * 4 + 0.6) * 0.28 * stride + Math.sin(now * 1.9) * 0.05;
+    beacon.quaternion.copy(level).multiply(group.quaternion).multiply(tilt.setFromEuler(lean.set(swing, 0, Math.sin(now * 1.3) * 0.06)));
   }
 
   const staffTarget = new THREE.Vector3();

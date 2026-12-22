@@ -1,12 +1,13 @@
-import { DynamicDrawUsage, Euler, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Quaternion, Vector3 } from "three";
+import { Euler, Group, Matrix4, Quaternion, Vector3 } from "three";
 import { TERRAIN } from "/shared/content.js";
 import { createRng } from "/shared/rng.js";
+import { Instances } from "./instances.js";
 import { Kit, MAT } from "./kit.js";
 import { createMatte, matteUniforms } from "./matte.js";
 import { hash2, valueNoise } from "./noise.js";
 
-function reeds() {
-  const k = new Kit(2);
+function reeds(coarse = false) {
+  const k = new Kit(2, coarse);
   for (let i = 0; i < 11; i++) {
     const a = i * 2.4;
     const r = 0.05 * Math.sqrt(i);
@@ -16,20 +17,22 @@ function reeds() {
     const lx = Math.cos(a) * 0.12;
     const lz = Math.sin(a) * 0.12;
     k.sway = 1.6;
-    for (const f of [1, -1]) k.tri([x - 0.017 * f, -0.2, z], [x + 0.017 * f, -0.2, z], [x + lx, h, z + lz], i % 2 ? "#7f9a45" : "#96a850", MAT.plain);
+    if (coarse && i % 2) continue;
+    const wide = coarse ? 0.028 : 0.017;
+    for (const f of [1, -1]) k.tri([x - wide * f, -0.2, z], [x + wide * f, -0.2, z], [x + lx, h, z + lz], i % 2 ? "#7f9a45" : "#96a850", MAT.plain);
     if (i % 3 === 0) k.tubeBetween([x + lx * 0.7, h * 0.8, z + lz * 0.7], [x + lx * 0.95, h * 1.05, z + lz * 0.95], 0.026, 0.022, 5, "#6b4226", MAT.plain);
   }
   return k.geometry();
 }
 
-function pebbles() {
-  const k = new Kit(3);
+function pebbles(coarse = false) {
+  const k = new Kit(3, coarse);
   for (let i = 0; i < 4; i++) k.blob((k.rng.next() - 0.5) * 0.4, 0.02, (k.rng.next() - 0.5) * 0.4, 0.05 + k.rng.next() * 0.05, 0.04, 0.05 + k.rng.next() * 0.03, ["#9b938a", "#b3a896", "#857f7a", "#a79c8a"][i], MAT.stone, { detail: 0, rough: 0.12, flat: true, seed: i });
   return k.geometry();
 }
 
-function fern() {
-  const k = new Kit(4);
+function fern(coarse = false) {
+  const k = new Kit(4, coarse);
   for (let i = 0; i < 7; i++) {
     const a = (i / 7) * Math.PI * 2 + (i % 2) * 0.3;
     const c = Math.cos(a);
@@ -38,7 +41,7 @@ function fern() {
     const tone = i % 2 ? "#4f7d34" : "#639040";
     k.sway = 0.8;
     const p = (t, w) => [c * r * t - s * w, 0.02 + Math.sin(t * 2.3) * 0.2, s * r * t + c * w];
-    for (const [t0, t1, w0, w1] of [[0, 0.5, 0.012, 0.055], [0.5, 1.05, 0.055, 0.004]]) {
+    for (const [t0, t1, w0, w1] of coarse ? [[0.1, 0.9, 0.03, 0.03]] : [[0, 0.5, 0.012, 0.055], [0.5, 1.05, 0.055, 0.004]]) {
       k.quad(p(t0, -w0), p(t1, -w1), p(t1, w1), p(t0, w0), tone, MAT.plain);
       k.quad(p(t0, w0), p(t1, w1), p(t1, -w1), p(t0, -w0), tone, MAT.plain);
     }
@@ -46,18 +49,18 @@ function fern() {
   return k.geometry();
 }
 
-function mushrooms() {
-  const k = new Kit(5);
+function mushrooms(coarse = false) {
+  const k = new Kit(5, coarse);
   for (const [x, z, s] of [[0, 0, 1], [0.11, 0.05, 0.7], [-0.06, 0.1, 0.55]]) {
     k.tube(x, 0, z, 0.022 * s, 0.018 * s, 0.1 * s, 7, "#f3e7cf", MAT.plain);
     k.blob(x, 0.1 * s, z, 0.07 * s, 0.045 * s, 0.07 * s, "#c8412f", MAT.plain, { detail: 1 });
-    for (let i = 0; i < 4; i++) k.blob(x + Math.cos(i * 1.7) * 0.04 * s, 0.13 * s, z + Math.sin(i * 1.7) * 0.04 * s, 0.011, 0.008, 0.011, "#fff6e4", MAT.plain, { detail: 0 });
+    for (let i = 0; i < (coarse ? 0 : 4); i++) k.blob(x + Math.cos(i * 1.7) * 0.04 * s, 0.13 * s, z + Math.sin(i * 1.7) * 0.04 * s, 0.011, 0.008, 0.011, "#fff6e4", MAT.plain, { detail: 0 });
   }
   return k.geometry();
 }
 
-function lilies() {
-  const k = new Kit(6);
+function lilies(coarse = false) {
+  const k = new Kit(6, coarse);
   for (let i = 0; i < 6; i++) {
     const a = i * 2.4;
     const r = 0.17 * Math.sqrt(i);
@@ -70,8 +73,8 @@ function lilies() {
   return k.geometry();
 }
 
-function fallenLog() {
-  const k = new Kit(7);
+function fallenLog(coarse = false) {
+  const k = new Kit(7, coarse);
   k.tube(-0.5, 0.1, 0, 0.12, 0.1, 1.0, 9, "#6d523a", MAT.bark, { rz: -Math.PI / 2 });
   k.tube(0.49, 0.1, 0, 0.095, 0.095, 0.02, 9, "#cda36c", MAT.wood, { rz: -Math.PI / 2 });
   k.tubeBetween([0.1, 0.14, 0], [0.22, 0.36, 0.1], 0.04, 0.02, 5, "#6d523a");
@@ -79,7 +82,7 @@ function fallenLog() {
   return k.geometry();
 }
 
-const SHARE = { high: 1, medium: 0.7, low: 0.3 };
+const SHARE = { high: 1, medium: 0.85, low: 0.6 };
 
 export function createDecor(field) {
   const group = new Group();
@@ -92,12 +95,12 @@ export function createDecor(field) {
   const euler = new Euler();
   const rng = createRng(field.size * 13 + 5);
   const kinds = {
-    reeds: { geometry: reeds(), rows: [] },
-    pebbles: { geometry: pebbles(), rows: [] },
-    fern: { geometry: fern(), rows: [] },
-    mushrooms: { geometry: mushrooms(), rows: [] },
-    lilies: { geometry: lilies(), rows: [], floats: true },
-    log: { geometry: fallenLog(), rows: [] },
+    reeds: { build: reeds, rows: [], radius: 0.7, reach: 62 },
+    pebbles: { build: pebbles, rows: [], radius: 0.4, reach: 34 },
+    fern: { build: fern, rows: [], radius: 0.5, reach: 48 },
+    mushrooms: { build: mushrooms, rows: [], radius: 0.3, reach: 30 },
+    lilies: { build: lilies, rows: [], floats: true, radius: 0.7, reach: 60 },
+    log: { build: fallenLog, rows: [], radius: 0.8, reach: 70 },
   };
 
   const suits = (row) => {
@@ -141,46 +144,38 @@ export function createDecor(field) {
     rotation.setFromEuler(euler.set(0, row.turn, 0));
     scale.setScalar(suits(row) ? row.s : 0);
     matrix.compose(position, rotation, scale);
-    kind.mesh.setMatrixAt(i, matrix);
+    kind.batch.write(i, matrix, row.tint, -99, 1, 1);
   };
 
   for (const kind of Object.values(kinds)) {
-    const count = Math.max(1, kind.rows.length);
-    const life = new Float32Array(count * 4);
-    kind.rows.forEach((row, i) => life.set([row.tint, -99, 1, 1], i * 4));
-    kind.geometry.setAttribute("aLife", new InstancedBufferAttribute(life, 4));
-    kind.mesh = new InstancedMesh(kind.geometry, material, count);
-    kind.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
-    kind.mesh.receiveShadow = true;
-    kind.mesh.frustumCulled = false;
-    kind.rows.forEach((_, i) => write(kind, i));
-    kind.mesh.count = kind.rows.length;
-    group.add(kind.mesh);
+    const { radius, reach } = kind;
+    kind.batch = new Instances(group, [{ geometry: kind.build(), lod: kind.build(true), material }], Math.max(1, kind.rows.length), { radius, middle: radius * 0.4, reach, casts: false });
+    kind.rows.forEach((_, i) => write(kind, kind.batch.claim() ?? i));
   }
 
   return {
     group,
     setQuality(quality) {
-      for (const kind of Object.values(kinds)) kind.mesh.count = Math.floor(kind.rows.length * SHARE[quality]);
+      for (const kind of Object.values(kinds)) {
+        kind.batch.share = SHARE[quality];
+        kind.batch.dirty = true;
+      }
     },
     reposition({ x0, y0, x1, y1 }) {
       for (const kind of Object.values(kinds)) {
-        let touched = false;
         kind.rows.forEach((row, i) => {
           if (row.x < x0 || row.x > x1 || row.y < y0 || row.y > y1) return;
           write(kind, i);
-          touched = true;
         });
-        if (touched) kind.mesh.instanceMatrix.needsUpdate = true;
       }
     },
-    update(focus, camera) {
-      group.visible = camera.position.y < 60;
+    cull(sight) {
+      group.visible = sight.eye.y < 60;
+      if (group.visible) for (const kind of Object.values(kinds)) kind.batch.cull(sight);
     },
     dispose() {
       for (const kind of Object.values(kinds)) {
-        kind.geometry.dispose();
-        kind.mesh.dispose();
+        kind.batch.dispose();
       }
       material.dispose();
     },

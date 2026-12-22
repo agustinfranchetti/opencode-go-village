@@ -42,6 +42,13 @@ uniform float uWet;
 uniform float uNight;
 uniform vec3 uFocus;
 uniform vec3 uSight;
+float standsAside(vec2 root) {
+  if (uSight.y <= 0.0) return 1.0;
+  vec2 line = uFocus.xz - cameraPosition.xz;
+  float along = clamp(dot(root - cameraPosition.xz, line) / max(dot(line, line), 0.01), -0.1, 1.0);
+  float aside = distance(root, cameraPosition.xz + line * along);
+  return mix(1.0, smoothstep(0.95, 1.5, aside / max(1.0, uSight.y * 0.5)), step(along, 0.93) * min(uSight.y, 1.0)) * mix(1.0, smoothstep(1.3, 2.3, distance(root, cameraPosition.xz)), min(uSight.y, 1.0));
+}
 float gust(vec2 p) {
   vec2 q = p * 0.021 - uWind.xy * uTime * 0.045;
   return texture2D(uNoise, q).r * 0.75 + texture2D(uNoise, q * 3.7 + 0.3).r * 0.25;
@@ -115,7 +122,15 @@ const FOG_FRAGMENT_PARS = `
     float mean = abs(b - a) < 0.001 ? exp(-a) : (exp(-a) - exp(-b)) / (b - a);
     float amount = 1.0 - exp(-len * fogAir.x * (mean + 0.05));
     float glow = pow(max(dot(ray / max(len, 0.001), fogSun), 0.0), 6.0);
-    return mix(color, fogColor + fogGlow * glow, amount);
+    vec3 air = mix(color, fogColor + fogGlow * glow, amount);
+    if (fogAir.z > 0.01 && world.y < 1.3) {
+      vec2 q = world.xz * 0.16 + fogAir.w * vec2(6.0, 3.5);
+      float drift = 0.55 + 0.25 * sin(q.x + sin(q.y * 1.3) * 1.5) + 0.2 * sin(q.y * 2.1 + sin(q.x * 1.7 + fogAir.w * 9.0) * 1.3);
+      float low = smoothstep(1.25, 0.0, world.y + 0.35 - drift * 0.45);
+      float mist = (1.0 - 0.85 * smoothstep(28.0, 75.0, len)) * fogAir.z * low * drift * (1.0 - exp(-len * 0.09)) * mix(0.72, 0.22, smoothstep(4.0, 22.0, cameraPosition.y));
+      air = mix(air, mix(fogColor, vec3(dot(fogColor, vec3(0.34))), 0.3) * 1.12 + fogGlow * (0.3 + glow), mist);
+    }
+    return air;
   }
   float cloudShade(vec3 world) {
     vec2 p = world.xz + fogCloud.xy;

@@ -107,12 +107,12 @@ worldLeaf.x += shake * up * 0.5;
 worldLeaf.y += flutter * 0.015;
 #ifdef CLEARING
 float range = distance(worldLeaf.xyz, cameraPosition);
-keep *= smoothstep(uSight.x, uSight.x * 2.6, range) * smoothstep(uSight.z, uSight.z * 1.35 + 0.01, distance(rootWorld.xz, cameraPosition.xz));
+keep *= smoothstep(uSight.x, uSight.x * 2.6, range) * smoothstep(uSight.z, uSight.z * 1.35 + 0.01, distance(rootWorld.xz, cameraPosition.xz)) * standsAside(rootWorld.xz);
 if (uSight.y > 0.0) {
-  vec3 sightLine = uFocus + vec3(0.0, 0.8, 0.0) - cameraPosition;
+  vec3 sightLine = uFocus + vec3(0.0, 0.8 * max(1.0, uSight.y * 0.7), 0.0) - cameraPosition;
   float along = clamp(dot(worldLeaf.xyz - cameraPosition, sightLine) / dot(sightLine, sightLine), 0.0, 1.0);
   float aside = distance(worldLeaf.xyz, cameraPosition + sightLine * along);
-  keep *= mix(1.0, smoothstep(0.9, 2.4, aside), step(along, 0.97) * uSight.y);
+  keep *= mix(1.0, smoothstep(0.9, 2.4, aside / max(1.0, uSight.y * 0.55)), step(along, 0.97) * min(uSight.y, 1.0));
 }
 #endif
 vec4 mvPosition = viewMatrix * worldLeaf;

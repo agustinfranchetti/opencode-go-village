@@ -35,14 +35,34 @@ function relaxedArms(p, t, amount = 1) {
 
 function breathe(p, t, c) {
   const breath = sin(t * 1.7 + c.seed);
-  const slump = smooth(0.5, 0.1, c.mood) * 0.2;
+  const slump = clamp(smooth(0.55, 0.12, c.mood) * 0.26 + (c.ill || 0) * 0.16 + (c.grief || 0) * 0.22, 0, 0.36);
+  const proud = smooth(0.62, 0.9, c.mood) * (1 - (c.ill || 0)) * 0.07;
   p.rot("spine", 0.015 + slump * 0.6, 0, 0);
-  p.rot("chest", -breath * 0.018 + slump * 0.5, 0, 0);
+  p.rot("chest", -breath * 0.018 + slump * 0.5 - proud, 0, 0);
   p.rot("neck", slump * 0.4, 0, 0);
-  p.rot("head", breath * 0.012 + slump * 0.35, 0, 0);
+  p.rot("head", breath * 0.012 + slump * 0.35 - proud * 0.4, 0, 0);
+  mien(p, c);
+}
+
+function mien(p, c) {
   p.face.smile = (c.mood - 0.38) * 1.9;
   p.face.lids = smooth(0.35, 0.05, c.energy) * 0.45;
   p.face.browLift = smooth(0.45, 0.1, c.mood) * -0.3;
+  if (c.ill) Object.assign(p.face, { smile: -0.35, lids: 0.5, browAngry: -0.6 });
+  if (c.grief) Object.assign(p.face, { smile: -0.75, lids: 0.45, browAngry: -0.8, browLift: 0.3 });
+}
+
+function cough(p, t, c) {
+  const beat = (t + c.seed * 1.3) % 6.4;
+  const w = smooth(0, 0.3, beat) * smooth(1.9, 1.5, beat);
+  gesture(p, w, () => {
+    const jolt = Math.max(0, sin(beat * 13)) ** 3;
+    p.hand("R", -0.01, 0.12, 0.115, { out: 0.9, down: 0.7 });
+    p.hand("L", 0.05, -0.02, 0.1, { out: 0.8, down: 0.8 });
+    p.add("spine", 0.1 + jolt * 0.1);
+    p.add("head", 0.04 + jolt * 0.12);
+    Object.assign(p.face, { open: 0.2 + jolt * 0.6, lids: 0.9 });
+  });
 }
 
 function sway(p, t, c, amount = 1) {
@@ -62,7 +82,12 @@ function idle(p, t, c) {
   const slot = Math.floor((t + c.seed) / cycle);
   const local = ((t + c.seed) % cycle) / cycle;
   const w = smooth(0.05, 0.16, local) * smooth(0.95, 0.82, local);
-  const variant = hash(slot + c.seed * 31) % 7;
+  if (c.ill) return cough(p, t, c);
+  if (c.grief) return gesture(p, 1, () => {
+    p.hand("L", 0.012, -0.06, 0.1, { out: 0.9, down: 0.8 });
+    p.hand("R", -0.012, -0.05, 0.108, { out: 0.9, down: 0.8 });
+  });
+  const variant = hash(slot + c.seed * 31) % (c.child ? 9 : 7);
   if (variant === 0) {
     gesture(p, w, () => {
       p.hand("L", 0.075, -0.1, 0.05, { out: 1, down: 0.1, back: 0.6 });
@@ -93,6 +118,14 @@ function idle(p, t, c) {
     gesture(p, w, () => {
       p.hand("L", -0.055, 0.0, 0.08, { out: 0.8, down: 0.7, back: 0 });
       p.hand("R", 0.05, -0.015, 0.095, { out: 0.8, down: 0.7, back: 0 });
+    });
+  } else if (variant > 6) {
+    gesture(p, w, () => {
+      const hop = Math.abs(sin(t * 7));
+      p.body(0, hop * 0.05 - 0.01, 0);
+      p.hand("L", 0.13, 0.16 + hop * 0.08, 0.05, { out: 1, down: 0.3 });
+      p.hand("R", -0.13, 0.16 + hop * 0.08, 0.05, { out: 1, down: 0.3 });
+      Object.assign(p.face, { smile: 1, open: 0.5, browLift: 0.6 });
     });
   }
 }
@@ -131,14 +164,15 @@ export function footPath(phase, g) {
 }
 
 function locomotion(p, t, c, { armSwing = 1, lean = 1 } = {}) {
-  const g = gait(c.speed);
+  const g = (c.stride ?? gait)(c.speed);
   const ph = c.phase;
   const a = ph * TAU;
   const L = footPath(ph, g);
   const R = footPath(ph + 0.5, g);
-  const tired = smooth(0.35, 0.1, Math.min(c.energy, c.mood + 0.1));
+  const tired = Math.max(smooth(0.4, 0.1, Math.min(c.energy, c.mood)), (c.ill || 0) * 0.9, (c.grief || 0) * 0.7);
+  const skip = c.child && !c.carry ? smooth(0.55, 0.8, c.mood) * (1 - tired) : 0;
   const bob = cos((ph - g.duty * 0.5) * TAU * 2);
-  p.body(sin(a - g.duty * Math.PI) * -0.011 * (1 - g.run), -0.022 - g.run * 0.012 + bob * lerp(0.009, -0.02, g.run), 0);
+  p.body(sin(a - g.duty * Math.PI) * -0.011 * (1 - g.run), -0.022 - g.run * 0.012 + bob * lerp(0.009, -0.02, g.run) + skip * Math.abs(sin(a)) * 0.03, 0);
   const twist = cos(a - g.duty * 0.4) * lerp(0.12, 0.22, g.run);
   p.rot("hips", 0.04 * g.run, -twist, sin(a) * 0.035);
   p.rot("spine", (0.04 + g.run * 0.13) * lean + tired * 0.16, twist * 0.9, -sin(a) * 0.03);
@@ -148,14 +182,13 @@ function locomotion(p, t, c, { armSwing = 1, lean = 1 } = {}) {
   const width = lerp(0.043, 0.03, g.run);
   p.foot("L", width, Math.max(0, L.y) + c.footL, L.z, { pitch: L.pitch, yaw: 0.06 });
   p.foot("R", -width, Math.max(0, R.y) + c.footR, R.z, { pitch: R.pitch, yaw: -0.06 });
-  const swing = cos(a - 0.35) * lerp(0.42, 0.85, g.run) * armSwing;
+  const swing = cos(a - 0.35) * lerp(0.42, 0.85, g.run) * armSwing * (1 - tired * 0.5) * (1 + skip * 0.5);
   const bend = lerp(0.35, 1.45, g.run);
   p.rot("armL", swing, 0, lerp(0.13, 0.2, g.run));
   p.rot("armR", -swing, 0, -lerp(0.13, 0.2, g.run));
   p.rot("foreL", -bend + Math.min(0, swing) * 0.4, 0.15, 0);
   p.rot("foreR", -bend - Math.max(0, swing) * 0.4, -0.15, 0);
-  p.face.smile = (c.mood - 0.38) * 1.9;
-  p.face.lids = smooth(0.35, 0.05, c.energy) * 0.45;
+  mien(p, c);
 }
 
 function hold(p, t, c) {
@@ -440,12 +473,24 @@ function speechGestures(p, t, c, strength = 1) {
       p.add("head", 0, 0, 0.1);
     }
   });
-  const syllable = Math.max(0, sin(t * 13 + sin(t * 4.1) * 3)) * (0.45 + 0.55 * Math.max(0, sin(t * 2.3)));
-  p.face.open = 0.08 + syllable * 0.62;
-  p.face.wide = sin(t * 7.7) * 0.35;
+  speechFace(p, t + c.seed);
   p.face.browLift += sin(t * 1.9) * 0.3;
   p.add("head", sin(beat * 2) * 0.035, sin(beat * 0.7) * 0.06, sin(beat) * 0.03);
 }
+
+const VOICES = {
+  warm: { smile: 0.8, browLift: 0.35, lean: 0.05 },
+  playful: { smile: 1, browLift: 0.6, lean: 0.02, tilt: 0.12 },
+  neutral: { smile: 0.25, browLift: 0.1, lean: 0 },
+  cold: { smile: -0.3, lids: 0.28, browAngry: 0.25, browLift: 0, lean: -0.07 },
+  hostile: { smile: -0.8, browAngry: 1, browLift: -0.2, lean: 0.13 },
+};
+const HEARD = {
+  warm: { smile: 0.75, browLift: 0.3, lean: 0.03 },
+  playful: { smile: 1, open: 0.25, browLift: 0.4, lean: -0.03, laugh: 1 },
+  cold: { smile: -0.25, browAngry: 0.15, lean: -0.05 },
+  hostile: { smile: -0.6, browAngry: 0.5, browLift: 0.4, lean: -0.13, guard: 1 },
+};
 
 function talk(p, t, c) {
   sway(p, t, c, 0.8);
@@ -453,17 +498,55 @@ function talk(p, t, c) {
   p.stand(0.058, 0.01);
   relaxedArms(p, t);
   if (c.carry) hold(p, t, c);
-  if (c.speaking) speechGestures(p, t, c, c.carry ? 0 : 1);
-  else {
-    const nod = bump((t % 3.1) / 3.1, 0.3, 0.42, 0.62);
-    p.add("head", sin(t * 9) * 0.07 * nod, 0, sin(t * 0.7 + c.seed) * 0.07);
+  const manner = (c.speaking ? VOICES : HEARD)[c.tone];
+  if (c.speaking && c.tone === "hostile" && !c.carry) scold(p, t);
+  if (c.speaking) speechGestures(p, t, c, c.carry ? 0 : c.tone === "hostile" ? 0.35 : c.tone === "cold" ? 0.45 : 1);
+  else attend(p, t, c, manner);
+  if (manner) {
+    const { lean = 0, tilt = 0, laugh, guard, open, ...face } = manner;
+    p.add("spine", lean);
+    p.add("head", -lean * 0.6, 0, tilt * sin(t * 1.3));
+    for (const k in face) p.face[k] = lerp(p.face[k], face[k], 0.85);
+    if (open) p.face.open = Math.max(p.face.open, open * Math.max(0, sin(t * 1.1)));
   }
-  p.face.smile = tone(c.tone, c.mood);
-  if (c.tone === "hostile") p.face.browAngry = 0.8;
+  if (c.ill) p.face.lids = 0.45;
   p.lookFree = 1;
 }
 
-const tone = (name, mood) => ({ warm: 0.75, playful: 0.95, neutral: 0.25, cold: -0.2, hostile: -0.65 })[name] ?? (mood - 0.35) * 1.4;
+function scold(p, t) {
+  const jab = Math.max(0, sin(t * 7.5));
+  p.hand("R", -0.05, 0.03 + jab * 0.02, 0.14 + jab * 0.045, { out: 0.8, down: 0.6 }).grip("R", [0.1, 0.3, 1], [0, 1, -0.2]);
+  p.hand("L", 0.085, -0.1, 0.05, { out: 1, down: 0.1, back: 0.6 });
+}
+
+function attend(p, t, c, manner) {
+  const slot = Math.floor(t / 4.2);
+  const local = (t % 4.2) / 4.2;
+  const w = smooth(0.04, 0.2, local) * smooth(0.98, 0.8, local);
+  const which = hash(slot + c.seed * 13) % 5;
+  if (!c.carry && manner?.guard) gesture(p, 1, () => {
+    p.hand("L", -0.055, 0.0, 0.085, { out: 0.8, down: 0.7, back: 0 });
+    p.hand("R", 0.05, -0.015, 0.1, { out: 0.8, down: 0.7, back: 0 });
+  });
+  else if (!c.carry && which === 0) gesture(p, w, () => {
+    p.hand("R", -0.02, 0.095, 0.115, { out: 0.7, down: 0.9 });
+    p.hand("L", -0.02, -0.03, 0.09, { out: 0.9, down: 0.7 });
+    p.add("head", 0.03, 0, 0.1);
+  });
+  else if (!c.carry && which === 1) gesture(p, w, () => {
+    p.hand("L", 0.075, -0.1, 0.05, { out: 1, down: 0.1, back: 0.6 });
+    p.add("hips", 0, 0.12, 0.03);
+  });
+  else if (!c.carry && which === 2) gesture(p, w, () => {
+    p.hand("L", 0.012, -0.07, 0.1, { out: 0.9, down: 0.8 });
+    p.hand("R", -0.012, -0.062, 0.106, { out: 0.9, down: 0.8 });
+  });
+  const nod = bump((t % 3.1) / 3.1, 0.3, 0.42, 0.62);
+  const shakes = manner?.lean < -0.04 && !manner.laugh;
+  p.add("head", shakes ? 0 : sin(t * 9) * 0.09 * nod, shakes ? sin(t * 8) * 0.12 * nod : 0, sin(t * 0.7 + c.seed) * 0.07);
+  if (manner?.laugh) p.add("chest", Math.abs(sin(t * 11)) * 0.05 * Math.max(0, sin(t * 1.1)));
+  p.face.browLift += nod * 0.35;
+}
 
 function stare(p, t, c) {
   sway(p, t, c, 0.4);
@@ -503,7 +586,7 @@ function kneel(p, t, c) {
   p.rot("head", 0.22 + bow * 0.25);
   p.hand("L", 0.015, 0.015, 0.12, { out: 1, down: 0.7, back: 0 }).grip("L", [-0.2, 0.3, 1], [0, 1, 0.3]);
   p.hand("R", -0.015, 0.015, 0.12, { out: 1, down: 0.7, back: 0 }).grip("R", [0.2, 0.3, 1], [0, 1, 0.3]);
-  Object.assign(p.face, { smile: 0.2, lids: 0.85, browLift: 0.5 });
+  Object.assign(p.face, c.grief ? { smile: -0.7, lids: 0.8, browLift: 0.4, browAngry: -0.8 } : { smile: 0.2, lids: 0.85, browLift: 0.5 });
   p.lookFree = 0.25;
 }
 
@@ -603,8 +686,14 @@ function teach(p, t, c) {
 }
 
 function speechFace(p, t) {
-  p.face.open = 0.08 + Math.max(0, sin(t * 13 + sin(t * 4.1) * 3)) * 0.55;
-  p.face.wide = sin(t * 7.7) * 0.35;
+  const at = t * 7.2;
+  const slot = Math.floor(at);
+  const k = at - slot;
+  const word = hash(Math.floor(at / 5) * 3 + 1) % 5;
+  const rest = Math.floor(at) % 5 === word && word > 1 ? 0.12 : 1;
+  const shape = hash(slot * 17 + 5);
+  p.face.open = (0.05 + Math.sin(k * Math.PI) * (0.3 + (shape % 10) * 0.055)) * rest;
+  p.face.wide = (((shape >> 4) % 10) / 5 - 1) * 0.6 * rest;
 }
 
 function speak(p, t, c) {
@@ -675,6 +764,21 @@ function hurl(p, t) {
   p.hand("R", rx, ry, rz, { out: 0.8, down: 0.7 }).grip("R", [sin(-yaw) * 0.9, up, cos(yaw)], [0, -1, up]);
   p.hand("L", 0.09, 0.08 - bend * 0.3, 0.17 - Math.max(0, bend) * 0.35);
   Object.assign(p.face, { browAngry: 0.7, open: 0.2 + Math.max(0, bend), smile: -0.1 });
+  p.lookFree = 0.5;
+}
+
+function toss(p, t) {
+  const k = (t % 0.95) / 0.95;
+  const [yaw, bend, y, z, tip] = keys(k, [key(0, [-0.5, 0.2, -0.09, 0.04, 0.2]), key(0.4, [-0.75, 0.25, -0.08, 0, 0.1]), key(0.62, [0.5, -0.02, 0.06, 0.2, -0.75], "strike"), key(1, [-0.5, 0.2, -0.09, 0.04, 0.2])]);
+  p.body(0, -0.05, bend * 0.1);
+  p.rot("hips", 0, yaw * 0.3, 0);
+  p.rot("spine", bend, yaw * 0.4, 0);
+  p.rot("chest", bend * 0.4, yaw * 0.3, 0);
+  p.foot("L", 0.07, 0, 0.1, { yaw: 0.1 });
+  p.foot("R", -0.07, 0, -0.09, { yaw: -0.6 });
+  p.hand("R", -0.05, y, z + 0.05, { out: 0.9, down: 0.7 }).grip("R", [0, tip * 0.4 + 0.5, 1 - tip], [0, 1, -tip]);
+  p.hand("L", 0.04, y + 0.01, z + 0.06, { out: 0.9, down: 0.7 });
+  Object.assign(p.face, { browAngry: 0.5, browLift: 0.4, open: 0.35, smile: -0.3, lids: -0.2 });
   p.lookFree = 0.5;
 }
 
@@ -823,7 +927,36 @@ function float(p, t, c) {
   p.face.smile = 0.4;
 }
 
+function loom(p, t) {
+  const breath = sin(t * 0.85);
+  p.body(sin(t * 0.3) * 0.008, -0.006 + breath * 0.002, 0);
+  p.rot("hips", 0, sin(t * 0.3) * 0.03, 0);
+  p.rot("spine", -0.02 - breath * 0.012);
+  p.rot("chest", -0.03 - breath * 0.022);
+  p.rot("neck", 0.1);
+  p.rot("head", 0.1 + sin(t * 0.37) * 0.03, sin(t * 0.23) * 0.3, 0);
+  p.stand(0.062, 0.012);
+  p.rot("armL", 0.02 + breath * 0.02, 0, 0.4 + breath * 0.02);
+  p.rot("armR", 0.02 - breath * 0.02, 0, -0.4 - breath * 0.02);
+  p.rot("foreL", -0.32, 0.25, -0.12);
+  p.rot("foreR", -0.32, -0.25, 0.12);
+  p.rot("handL", -0.18, 0.5, 0);
+  p.rot("handR", -0.18, -0.5, 0);
+  p.lookFree = 0.9;
+}
+
+function colossalWalk(p, t, c) {
+  locomotion(p, t, c, { armSwing: 0.62, lean: 0.7 });
+  p.add("armL", 0, 0, 0.27);
+  p.add("armR", 0, 0, -0.27);
+  p.add("head", 0.12, 0, 0);
+  p.rot("handL", -0.15, 0.3, 0);
+  p.rot("handR", -0.15, -0.3, 0);
+}
+
 export const CLIPS = {
+  loom: { run: loom, fade: 0.6 },
+  march: { run: colossalWalk, fade: 0.35, moves: true },
   idle: { run: stand, fade: 0.3 },
   walk: { run: walk, fade: 0.18, moves: true },
   panic: { run: panic, fade: 0.12, moves: true },
@@ -859,6 +992,7 @@ export const CLIPS = {
   guard: { run: guard, tool: "spear" },
   stoop: { run: stoop, fade: 0.2 },
   hurl: { run: hurl, tool: "spear", fade: 0.2, period: 1.6, hit: 0.62, impact: "hit" },
+  toss: { run: toss, tool: "can", fade: 0.15, period: 0.95, hit: 0.62, impact: "douse" },
   survey: { run: survey, fade: 0.35 },
   think: { run: think, fade: 0.4 },
   paint: { run: paint },

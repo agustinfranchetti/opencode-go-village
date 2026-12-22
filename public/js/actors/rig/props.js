@@ -67,8 +67,18 @@ const recipes = {
   },
   staff(b) {
     shaft(b, -0.42, 0.44, 0.0105, DARK_WOOD);
-    b.tube([[0, 0.44, 0], [0.03, 0.5, 0], [0.02, 0.56, 0], [-0.022, 0.555, 0], [-0.026, 0.51, 0]], [0.011, 0.01, 0.008, 0.007, 0.004], { seg: 7, color: DARK_WOOD, rough: 0.8 });
-    b.ball([0, 0.522, 0], 0.021, { seg: 12, color: "#ffe2a0", glow: 3.2, rough: 0.2 });
+    b.tube([[0, 0.43, 0], [0, 0.51, -0.028], [0, 0.585, -0.006], [0, 0.605, 0.05], [0, 0.572, 0.094], [0, 0.536, 0.092]], [0.0115, 0.0125, 0.011, 0.0095, 0.008, 0.004], { seg: 8, along: 16, color: DARK_WOOD, rough: 0.8 });
+    for (const [y, r] of [[0.4, 0.0145], [0.415, 0.016], [0.43, 0.0145]]) b.tube([[0, y - 0.004, 0], [0, y + 0.004, 0]], r, { seg: 9, along: 2, color: GOLD, rough: 0.3 });
+  },
+  beacon(b) {
+    b.tube([[0, 0.004, 0], [0, -0.03, 0]], 0.0032, { seg: 5, color: GOLD });
+    b.loft([{ y: -0.022, rx: 0.004, rz: 0.004 }, { y: -0.032, rx: 0.018, rz: 0.018 }, { y: -0.044, rx: 0.036, rz: 0.036 }, { y: -0.05, rx: 0.034, rz: 0.034 }], { seg: 6, smooth: false, color: GOLD, rough: 0.35 });
+    b.ball([0, -0.086, 0], [0.02, 0.03, 0.02], { seg: 12, color: "#ffd98c", glow: 3.4, rough: 0.2 });
+    for (let i = 0; i < 6; i++) {
+      const [x, z] = [Math.sin((i / 6) * Math.PI * 2) * 0.029, Math.cos((i / 6) * Math.PI * 2) * 0.029];
+      b.tube([[x, -0.046, z], [x * 1.08, -0.086, z * 1.08], [x, -0.124, z]], 0.0026, { seg: 5, color: GOLD, rough: 0.35 });
+    }
+    b.loft([{ y: -0.12, rx: 0.033, rz: 0.033 }, { y: -0.13, rx: 0.036, rz: 0.036 }, { y: -0.138, rx: 0.02, rz: 0.02 }, { y: -0.146, rx: 0.003, rz: 0.003 }], { seg: 6, smooth: false, color: GOLD, rough: 0.35 });
   },
   can(b) {
     b.loft([{ y: 0.05, rx: 0.035, rz: 0.035 }, { y: 0.045, rx: 0.045, rz: 0.045 }, { y: -0.035, rx: 0.05, rz: 0.05 }, { y: -0.04, rx: 0.02, rz: 0.02 }], { seg: 16, matrix: new THREE.Matrix4().makeTranslation(0, 0, 0.07), color: "#7fa0a8", rough: 0.35 });

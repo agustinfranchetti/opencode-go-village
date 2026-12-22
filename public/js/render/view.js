@@ -6,7 +6,9 @@ import { createDecor } from "./decor.js";
 import { env } from "./env.js";
 import { Field } from "./field.js";
 import { createFires } from "./fires.js";
+import { createTimer, Pace, tierFor } from "./gauge.js";
 import { createGrass } from "./grass.js";
+import { Sight } from "./instances.js";
 import { createNodes } from "./nodes.js";
 import { angleDelta, clamp, damp, lerp } from "./noise.js";
 import { blendGround } from "./palette.js";
@@ -17,11 +19,11 @@ import { createWater } from "./water.js";
 import { createWeather } from "./weather.js";
 
 const TIERS = {
-  high: { pixelRatio: 1.75, shadow: 2048, terrain: 1, shadowEvery: 1 },
-  medium: { pixelRatio: 1.25, shadow: 1536, terrain: 1, shadowEvery: 2 },
-  low: { pixelRatio: 1, shadow: 1024, terrain: 2, shadowEvery: 3 },
+  high: { pixelRatio: 1.75, pixels: 4.2e6, shadow: 2048, terrain: [26, 62], shadowEvery: 1, detail: 15 },
+  medium: { pixelRatio: 1.25, pixels: 2.4e6, shadow: 1536, terrain: [20, 52], shadowEvery: 2, detail: 11 },
+  low: { pixelRatio: 1, pixels: 1.5e6, shadow: 1536, terrain: [11, 36], shadowEvery: 3, detail: 6 },
 };
-const ORDER = ["low", "medium", "high"];
+const METEOR_FLIGHT = 0.65;
 const BLOOM = { spring: 1, summer: 0.7, autumn: 0.16, winter: 0 };
 
 const ACTORS = [
@@ -77,10 +79,7 @@ class Tracks {
 function likelyTier(renderer) {
   const gl = renderer.getContext();
   const info = gl.getExtension("WEBGL_debug_renderer_info");
-  const gpu = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
-  if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpu)) return "low";
-  if (/mali|adreno|powervr|intel.*(hd|uhd) graphics/i.test(gpu)) return "medium";
-  return "high";
+  return tierFor(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)));
 }
 
 export function createView(container, options = {}) {
@@ -106,6 +105,7 @@ export function createView(container, options = {}) {
   const beasts = new Tracks();
   const avatars = new Tracks();
   const people = new Map();
+  const culling = new Sight();
   const failures = new Map();
   const state = {
     time: 0, hour: 9, day: 1, light: 1, night: 0, weather: "clear", season: "summer", snow: 0, wet: 0, wind: 0.3,
@@ -128,11 +128,12 @@ export function createView(container, options = {}) {
   let disposed = false;
   let ready = false;
   let seasonBlend = 1;
-  let scaleFactor = 1;
-  let measured = 1 / 60;
-  let settle = 3;
-  let sinceStep = 0;
+  let warm = 3;
+  const pace = new Pace(quality);
+  const timer = createTimer(renderer);
   let nextBolt = 0;
+  let impactAt = 0;
+  const held = [];
 
   const emit = (name, payload) => {
     for (const fn of listeners.get(name) ?? []) {
@@ -149,7 +150,7 @@ export function createView(container, options = {}) {
   const poseOf = (id) => {
     const track = citizens.map.get(id);
     if (!track || track.data.alive === false) return null;
-    return { x: track.x, y: track.y, facing: track.facing, speed: track.speed, sleeping: Boolean(track.data.sleeping), height: heightAt(track.x, track.y) };
+    return { x: track.x, y: track.y, facing: track.facing, speed: track.speed, sleeping: Boolean(track.data.sleeping), size: track.data.size ?? 1, height: heightAt(track.x, track.y) };
   };
 
   const avatarPose = () => {
@@ -160,11 +161,22 @@ export function createView(container, options = {}) {
 
   const obstructs = (x, y, z) => world?.buildings.obstructs(x, y, z) ?? false;
 
+  const veils = (x, y, z) => {
+    if (obstructs(x, y, z)) return true;
+    for (const { node, kind, goal } of world?.nodes.records.values() ?? []) {
+      if (kind !== "tree" || !node || goal <= 0.3 || Math.abs(node.x + 0.5 - x) > 1.3 || Math.abs(node.y + 0.5 - z) > 1.3) continue;
+      const above = y - Math.max(0, world.field.heightAt(node.x + 0.5, node.y + 0.5));
+      if (above > 0.6 && above < 3.9) return true;
+    }
+    return false;
+  };
+
   const rig = createCameraRig({
     camera,
     element: canvas,
     getField: () => world?.field,
     obstructs,
+    veils,
     poseOf,
     avatarPose,
     emit: (name, payload) => (name === "mode" ? setMode(payload) : emit(name, payload)),
@@ -440,11 +452,13 @@ export function createView(container, options = {}) {
   const resize = () => {
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    const ratio = Math.min(window.devicePixelRatio || 1, TIERS[quality].pixelRatio) * scaleFactor;
-    renderer.setPixelRatio(ratio);
+    const device = window.devicePixelRatio || 1;
+    const native = Math.min(device, 2, Math.sqrt(6e6 / Math.max(1, width * height)));
+    const ratio = Math.min(device, TIERS[quality].pixelRatio, Math.sqrt(TIERS[quality].pixels / Math.max(1, width * height))) * pace.scale;
+    renderer.setPixelRatio(native);
     renderer.setSize(width, height, false);
     camera.aspect = width / Math.max(1, height);
-    post.setSize(width * ratio, height * ratio);
+    post.setSize(width * ratio, height * ratio, width * native);
   };
 
   const applyQuality = () => {
@@ -454,44 +468,28 @@ export function createView(container, options = {}) {
     weather.setQuality(quality);
     post.setQuality(quality);
     if (world) {
-      world.terrain.setDetail(tier.terrain);
+      world.terrain.setDetail(...tier.terrain);
       world.grass.setQuality(quality);
       world.decor.setQuality(quality);
     }
     broadcast("setQuality", quality);
     resize();
-    settle = 2.5;
+    pace.tier = quality;
+    pace.rest(2.5);
+    timer.reset();
+    warm = 2.5;
   };
 
   const adapt = (raw) => {
     if (document.hidden) return;
-    const dt = Math.min(raw, 0.25);
-    if (settle > 0) {
-      settle -= raw;
-      measured = dt;
-      return;
-    }
-    measured = lerp(measured, dt, 0.035);
-    sinceStep += raw;
-    if (!automatic || sinceStep < 2.5) return;
-    const slow = measured > 1 / 38;
-    const fast = measured < 1 / 57;
-    if (measured > 1 / 14 && quality !== "low") {
-      quality = "low";
-      scaleFactor = 1;
+    warm = Math.max(0, warm - raw);
+    const next = pace.observe(raw, timer.milliseconds);
+    if (!next || !automatic) return;
+    quality = next.tier;
+    if (next.rebuilt) {
       applyQuality();
       emit("quality", quality);
-    } else if (slow && scaleFactor > 0.75) scaleFactor = Math.max(0.7, scaleFactor - 0.15);
-    else if (slow && quality !== "low") {
-      quality = ORDER[ORDER.indexOf(quality) - 1];
-      scaleFactor = 1;
-      applyQuality();
-      emit("quality", quality);
-    } else if (slow && scaleFactor > 0.55) scaleFactor = 0.55;
-    else if (fast && scaleFactor < 1 && sinceStep > 12) scaleFactor = Math.min(1, scaleFactor + 0.1);
-    else return;
-    sinceStep = 0;
-    resize();
+    } else resize();
   };
 
   const advanceClock = (dt) => {
@@ -508,6 +506,7 @@ export function createView(container, options = {}) {
     elapsed += dt;
     const now = clock;
     env.uTime.value = elapsed;
+    if (held.length && now >= impactAt) for (const data of held.splice(0)) applyPatch(data);
     citizens.update(now, dt);
     beasts.update(now, dt);
     avatars.update(now, dt);
@@ -520,12 +519,13 @@ export function createView(container, options = {}) {
     updateGrab(dt);
 
     const focus = rig.focus;
+    if (world) world.buildings.veil(camera.position, rig.subject);
     state.focus.copy(focus);
     env.uFocus.value.copy(focus);
     const close = rig.kind === "god" ? clamp(rig.distance * 0.1, 0.7, 2.4) : 1.15;
     const sight = env.uSight.value;
     sight.x = damp(sight.x, close, 5, dt);
-    sight.y = damp(sight.y, rig.kind === "follow" || (rig.kind === "avatar" && !rig.firstPerson) ? 1 : 0, 4, dt);
+    sight.y = damp(sight.y, rig.kind === "follow" || (rig.kind === "avatar" && !rig.firstPerson) ? Math.max(1, rig.bulk) : 0, 4, dt);
     sight.z = damp(sight.z, rig.kind === "god" ? 3 : 0, 5, dt);
     const span = clamp(rig.distance * 0.85 + 7, 13, 58);
     sky.update(dt, { hour: hourShown, season: state.season, weather: state.weather, focus, span });
@@ -546,8 +546,11 @@ export function createView(container, options = {}) {
       world.nodes.update(dt);
       world.buildings.update(dt, { hour: hourShown, night: Math.max(sky.state.night, sky.state.gloom * 0.55) });
       world.grass.setBloom(BLOOM[state.season] ?? 0.5);
+      world.terrain.update(camera);
       world.grass.update(focus, camera);
-      world.decor.update(focus, camera);
+      culling.aim(camera, sky.state.shadow, TIERS[quality].detail);
+      world.nodes.cull(culling);
+      world.decor.cull(culling);
     }
     fires.update(focus, Math.max(sky.state.night, sky.state.gloom * 0.3), elapsed);
     if (state.weather === "storm" && elapsed > nextBolt) {
@@ -579,14 +582,16 @@ export function createView(container, options = {}) {
     post.grade.y = 0.36 + sky.state.night * 0.3;
     post.grade.z = 1.16 - sky.state.gloom * 0.1;
     post.grade.w = Math.max(rig.blink, rig.kind === "eyes" && citizens.map.get(rig.mode.eyes)?.data.sleeping ? 0.45 * rig.blend : 0);
-    renderer.shadowMap.needsUpdate = settle > 0 || frame % TIERS[quality].shadowEvery === 0;
+    renderer.shadowMap.needsUpdate = warm > 0 || frame % TIERS[quality].shadowEvery === 0;
     renderer.info.reset();
+    timer.begin();
     post.render(scene, camera, {
       sunDirection: env.uSunDir.value,
       sunTint: sky.sun.color,
-      shafts: sky.state.night > 0.5 ? 0 : 0.42 * (1 - sky.state.gloom),
+      shafts: sky.state.night > 0.5 ? 0 : (0.42 + sky.state.golden * 0.3) * (1 - sky.state.gloom),
       seed: elapsed,
     });
+    timer.end();
   };
 
   const loop = () => {
@@ -646,6 +651,41 @@ export function createView(container, options = {}) {
     if (!avatar.active && rig.kind === "avatar") setMode("god");
   };
 
+  const applyPatch = (data) => {
+    if (world) {
+      if (data.tiles?.length) world.field.patchTiles(data.tiles);
+      for (const id of data.removedNodes ?? []) world.nodes.remove(id);
+      for (const node of data.nodes ?? []) world.nodes.upsert(node);
+      const touched = [];
+      for (const id of data.removedBuildings ?? []) {
+        world.buildings.remove(id);
+        const plot = world.field.unregisterPlot(id);
+        if (plot) touched.push(plot);
+      }
+      for (const b of data.buildings ?? []) {
+        const plot = world.field.plots.get(b.id);
+        if (!plot || plot.x !== b.x || plot.y !== b.y) {
+          world.field.registerPlot(b);
+          touched.push(b);
+        }
+        world.buildings.upsert(b);
+      }
+      for (const p of touched) world.field.refreshRect(p.x, p.y, p.x + p.w, p.y + p.h);
+      if (data.bridges) world.buildings.setBridges(data.bridges);
+    }
+    for (const c of data.citizens ?? []) people.set(c.id, c);
+    for (const id of data.removedCitizens ?? []) people.delete(id);
+    if (data.climate) {
+      if (data.climate.season && data.climate.season !== state.season) {
+        state.season = data.climate.season;
+        seasonBlend = 0;
+      }
+      if (data.climate.weather) state.weather = data.climate.weather;
+    }
+    if (data.sim) Object.assign(state, { paused: Boolean(data.sim.paused), speed: data.sim.speed ?? state.speed });
+    broadcast("patch", data);
+  };
+
   const view = {
     scene,
     camera,
@@ -659,10 +699,10 @@ export function createView(container, options = {}) {
       return quality;
     },
     get frameTime() {
-      return measured;
+      return pace.frame;
     },
     get stats() {
-      return { ...renderer.info.render, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, frameMs: measured * 1000, quality, scale: scaleFactor };
+      return { ...renderer.info.render, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, frameMs: pace.frame * 1000, gpuMs: timer.milliseconds, quality, scale: pace.scale };
     },
     get actors() {
       return actors;
@@ -673,6 +713,7 @@ export function createView(container, options = {}) {
     heightAt,
     init(data) {
       snapshot = data;
+      held.length = 0;
       lastTick = null;
       state.season = data.climate?.season ?? "summer";
       state.weather = data.climate?.weather ?? "clear";
@@ -708,38 +749,8 @@ export function createView(container, options = {}) {
       broadcast("tick", data);
     },
     patch(data) {
-      if (world) {
-        if (data.tiles?.length) world.field.patchTiles(data.tiles);
-        for (const id of data.removedNodes ?? []) world.nodes.remove(id);
-        for (const node of data.nodes ?? []) world.nodes.upsert(node);
-        const touched = [];
-        for (const id of data.removedBuildings ?? []) {
-          world.buildings.remove(id);
-          const plot = world.field.unregisterPlot(id);
-          if (plot) touched.push(plot);
-        }
-        for (const b of data.buildings ?? []) {
-          const plot = world.field.plots.get(b.id);
-          if (!plot || plot.x !== b.x || plot.y !== b.y) {
-            world.field.registerPlot(b);
-            touched.push(b);
-          }
-          world.buildings.upsert(b);
-        }
-        for (const p of touched) world.field.refreshRect(p.x, p.y, p.x + p.w, p.y + p.h);
-        if (data.bridges) world.buildings.setBridges(data.bridges);
-      }
-      for (const c of data.citizens ?? []) people.set(c.id, c);
-      for (const id of data.removedCitizens ?? []) people.delete(id);
-      if (data.climate) {
-        if (data.climate.season && data.climate.season !== state.season) {
-          state.season = data.climate.season;
-          seasonBlend = 0;
-        }
-        if (data.climate.weather) state.weather = data.climate.weather;
-      }
-      if (data.sim) Object.assign(state, { paused: Boolean(data.sim.paused), speed: data.sim.speed ?? state.speed });
-      broadcast("patch", data);
+      if (clock < impactAt || held.length) held.push(data);
+      else applyPatch(data);
     },
     event(data) {
       const strike = data.type === "power" && data.ok !== false && ["lightning", "meteor"].includes(data.power);
@@ -748,6 +759,7 @@ export function createView(container, options = {}) {
         const near = 1 - clamp(Math.hypot((spot.x ?? 0) - rig.focus.x, (spot.y ?? 0) - rig.focus.z) / 60);
         if (!actors.effects) rig.shake((data.power === "meteor" ? 1.1 : 0.55) * near);
         if (data.power === "lightning") sky.flash();
+        else impactAt = clock + METEOR_FLIGHT;
       }
       if (data.type === "thunder") sky.flash();
       broadcast("event", data);
@@ -799,7 +811,7 @@ export function createView(container, options = {}) {
       if (!TIERS[next]) return;
       automatic = false;
       quality = next;
-      scaleFactor = 1;
+      pace.scale = 1;
       applyQuality();
       emit("quality", quality);
     },
@@ -867,7 +879,7 @@ export function createView(container, options = {}) {
     }
   };
   const refocus = () => {
-    settle = Math.max(settle, 1);
+    pace.rest(1);
   };
   document.addEventListener("visibilitychange", refocus);
   canvas.addEventListener("pointerleave", leave);

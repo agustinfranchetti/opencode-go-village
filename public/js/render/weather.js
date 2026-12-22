@@ -30,7 +30,7 @@ void main() {
   vec3 flake = (right * position.x + up * position.y) * (0.05 + aDrop.w * 0.05) * scale;
   world += mix(rain, flake, uKind.y);
   float near = distance(world, cameraPosition);
-  vFade = step(aDrop.w * 0.999, uKind.x) * smoothstep(0.4, 1.6, near) * (1.0 - smoothstep(extent * 0.36, extent * 0.5, length(p)));
+  vFade = step(aDrop.w * 0.999, uKind.x) * smoothstep(2.4, 5.5, near) * (1.0 - smoothstep(extent * 0.36, extent * 0.5, length(p)));
   vUv = uv;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }

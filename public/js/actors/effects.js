@@ -131,6 +131,10 @@ export function createEffects({ scene, heightAt, camera, quality = "high", actor
     leaf: ({ x, y, z }) => chips(x, y, z, { count: 3, colors: ["#7aa83f", "#9cc257"], size: 0.06, frame: "leaf", up: 0.9, speed: 0.6 }),
     straw: ({ x, y, z }) => chips(x, y, z, { count: 5, colors: ["#ecd27a", "#d8b34f"], size: 0.09, frame: "straw", up: 1.2, speed: 0.8 }),
     seed: ({ x, y, z }) => chips(x, y, z, { count: 6, colors: ["#e6cf8e"], size: 0.025, frame: "drop", up: 0.5, speed: 0.7, life: 0.6 }),
+    douse: ({ x, y, z }, from) => {
+      const facing = from?.track?.facing ?? 0;
+      for (let i = 0; i < 16; i++) solid.spawn({ x, y: y + 0.05, z, vx: Math.cos(facing) * rand(1.6, 3) + rand(0.35), vy: rand(1.3, 2.4), vz: Math.sin(facing) * rand(1.6, 3) + rand(0.35), gravity: 5.5, life: rand(0.6, 0.95), size: rand(0.07, 0.15), color: "#bfe2fb", alpha: 0.85, frame: "drop" });
+    },
     drops: ({ x, y, z }) => chips(x, y, z, { count: 3, colors: ["#bfe2fb"], size: 0.035, frame: "drop", up: 0.2, speed: 0.35, life: 0.5 }),
     nail: ({ x, y, z }) => {
       sparks(x, y, z, { count: 3, speed: 1.2, up: 1, size: 0.028, life: 0.3 });
@@ -147,8 +151,8 @@ export function createEffects({ scene, heightAt, camera, quality = "high", actor
     },
   };
 
-  function impact(kind, position) {
-    if (near(position.x, position.z, 26)) IMPACTS[kind]?.(position);
+  function impact(kind, position, from) {
+    if (near(position.x, position.z, 26)) IMPACTS[kind]?.(position, from);
   }
 
   function heal(position, scale = 1) {

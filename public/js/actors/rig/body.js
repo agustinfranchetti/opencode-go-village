@@ -1,3 +1,4 @@
+import { addTraveller } from "./traveller.js";
 import * as THREE from "three";
 import { MeshBuilder, blend, clamp, color, hash, lerp, randomFrom, shade, smooth } from "./builder.js";
 import { HUMAN_INDEX, HUMAN_REST } from "./skeleton.js";
@@ -28,21 +29,28 @@ const pickFrom = (value, list, h) => {
   return list[(value ? hash(value) : h) % list.length];
 };
 
+const blendHex = (a, b, amount) => `#${new THREE.Color(a).lerp(new THREE.Color(b), amount).getHexString()}`;
+
 export function describeVillager(citizen, work = null) {
   const seed = `${citizen.id}:${citizen.name || ""}`;
   const random = randomFrom(seed);
   const h = () => Math.floor(random() * 1e6);
   const look = citizen.look || {};
-  const age = citizen.age || 20 + (h() % 45);
-  const skin = pickFrom(look.skin, SKINS, h());
+  const years = Number.isFinite(citizen.age) ? citizen.age : 20 + (h() % 45);
+  const child = years < 13;
+  const young = years < 17;
+  const age = child ? 9 : young ? 15 : years < 30 ? 25 : Math.round(years / 6) * 6;
+  const ill = Boolean(citizen.illness);
+  const bare = pickFrom(look.skin, SKINS, h());
+  const skin = ill ? blendHex(bare, "#c9cfae", 0.42) : bare;
   let hair = pickFrom(look.hair, HAIRS, h());
   if (age > 58 && !String(look.hair || "").startsWith("#")) hair = random() < 0.5 ? "#b9b4ae" : "#e7e2da";
   const wanted = pickFrom(HAIR_ALIAS[look.hairStyle] || look.hairStyle, HAIR_STYLES, h());
   const variants = { short: ["short", "swept", "spiky", "topknot"], long: ["long", "bob", "ponytail"], curly: ["curly", "afro"], bald: ["bald", "balding"] };
-  const hairStyle = variants[wanted] ? variants[wanted][h() % variants[wanted].length] : wanted;
+  const hairStyle = child && wanted === "bald" ? "short" : variants[wanted] ? variants[wanted][h() % variants[wanted].length] : wanted;
   const longHair = ["bob", "long", "ponytail", "bun", "braids"].includes(hairStyle);
   const feminine = look.gender ? look.gender === "f" : longHair;
-  const beard = look.beard ?? "none";
+  const beard = young ? "none" : look.beard ?? "none";
   const wantedOutfit = TRADE_OUTFIT[work] && random() < 0.85 ? TRADE_OUTFIT[work] : pickFrom(OUTFITS.includes(look.outfit) ? look.outfit : null, OUTFITS.slice(0, 5), h());
   const outfit = wantedOutfit === "cloak" ? "tunic" : wantedOutfit;
   const clothSeed = look.outfit && !OUTFITS.includes(look.outfit) ? hash(look.outfit) : h();
@@ -55,12 +63,13 @@ export function describeVillager(citizen, work = null) {
     pants: PANTS[h() % PANTS.length],
     accent: citizen.color || "#d9a441",
     eye: EYES[h() % EYES.length],
-    hat: work ? HATS[work] || null : spare < 0.16 ? "straw" : spare < 0.24 ? "kerchief" : null,
+    hat: child ? null : work ? HATS[work] || null : spare < 0.16 ? "straw" : spare < 0.24 ? "kerchief" : null,
     work,
     age,
     lashes: feminine,
     build: clamp(0.92 + random() * 0.3 + (age > 50 ? 0.06 : 0), 0.9, 1.25),
     height: lerp(0.95, 1.07, random()) - (age > 62 ? 0.03 : 0),
+    child, ill,
     jaw: lerp(0.7, 1.15, random()) * (feminine ? 1.05 : 0.92),
     nose: h() % 4,
     browThick: feminine ? 0.0045 : lerp(0.0055, 0.0085, random()),
@@ -113,7 +122,8 @@ function addHead(b, spec, shape) {
   const matrix = new THREE.Matrix4().makeTranslation(at.x, at.y, at.z);
   const skin = color(spec.skin);
   const dark = shade(spec.skin, -0.25);
-  const blush = blend(spec.skin, "#e0523f", 0.42);
+  const pale = clamp((skin.r + skin.g + skin.b) / 1.5);
+  const blush = blend(spec.skin, blendHex("#6e3123", "#e0523f", pale), spec.ill ? 0.2 : lerp(0.26, 0.42, pale));
   const lip = blend(spec.skin, "#a93c3a", spec.lashes ? 0.5 : 0.3);
   const stubble = blend(spec.skin, spec.hair, 0.32);
   const d = new THREE.Vector3();
@@ -189,7 +199,7 @@ function addEyes(b, spec, shape) {
   const irisGlow = shade(spec.eye, 0.35);
   const white = color("#fbf7f0");
   const pupil = color("#0b0908");
-  const skinColor = blend(spec.skin, "#b5503c", 0.1);
+  const skinColor = blend(spec.skin, spec.ill ? "#7d5a78" : "#b5503c", spec.ill ? 0.3 : 0.1);
   const lash = spec.lashes ? color("#1a1210") : blend(spec.hair, "#1a1210", 0.75);
   const r = EYE.r;
   for (const side of ["L", "R"]) {
@@ -460,7 +470,7 @@ function addBody(b, spec) {
   if (spec.outfit === "coat" && b.detail > 0.5) for (let i = 0; i < 4; i++) b.ball([0.022, 0.62 - i * 0.045, 0.069 + i * 0.003 * w], 0.0058, { seg: 7, skin: torsoSkin, color: "#e2bd5e", rough: 0.3 });
 
   addApron(b, spec, rings, torsoSkin);
-  if (!spec.cape && !spec.cloak && spec.hat !== "cowl") addScarf(b, spec, trim);
+  if (!spec.cape && !spec.cloak && !spec.traveller && spec.hat !== "cowl") addScarf(b, spec, trim);
 
   const legs = color(isRobe ? "#cfc3a8" : spec.pants);
   const boot = color(isRobe ? "#7b5a38" : "#54351f");
@@ -592,10 +602,11 @@ export function buildBody(spec, detail = 1) {
   const shape = headShape(spec);
   addHead(b, spec, shape);
   addEyes(b, spec, shape);
-  if (spec.hairStyle !== "bald") addHair(b, spec, shape, spec.cloak || (spec.hat && !["glasses", "circlet"].includes(spec.hat)));
+  if (spec.hairStyle !== "bald") addHair(b, spec, shape, spec.cloak || spec.traveller || (spec.hat && !["glasses", "circlet"].includes(spec.hat)));
   addBeard(b, spec, shape);
   addBody(b, spec);
-  if (spec.cloak || spec.cape) addCloak(b, spec);
-  if (!spec.cloak) addHat(b, spec, shape);
+  if (spec.traveller) addTraveller(b, spec);
+  else if (spec.cloak || spec.cape) addCloak(b, spec);
+  if (!spec.cloak && !spec.traveller) addHat(b, spec, shape);
   return b.build();
 }

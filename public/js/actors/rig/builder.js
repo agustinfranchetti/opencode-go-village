@@ -26,6 +26,7 @@ export class MeshBuilder {
     this.skinIndex = [];
     this.skinWeight = [];
     this.indices = [];
+    this.uvs = null;
   }
 
   segments(n, min = 3) {
@@ -60,7 +61,7 @@ export class MeshBuilder {
     return this;
   }
 
-  commit(verts, tris, uvs, { color: tint = "#ffffff", bone = null, skin = null, rough = 0.85, glow = 0, matrix = null, flat = false, shadeBy = null } = {}) {
+  commit(verts, tris, uvs, { color: tint = "#ffffff", bone = null, skin = null, rough = 0.85, glow = 0, matrix = null, flat = false, shadeBy = null, sheet = 0 } = {}) {
     if (matrix) {
       for (const v of verts) v.applyMatrix4(matrix);
       if (matrix.determinant() < 0) for (let i = 0; i < tris.length; i += 3) [tris[i + 1], tris[i + 2]] = [tris[i + 2], tris[i + 1]];
@@ -107,6 +108,7 @@ export class MeshBuilder {
       if (shadeBy) scratchColor.multiplyScalar(shadeBy(v, uvs[i][0], uvs[i][1], n));
       this.colors.push(scratchColor.r, scratchColor.g, scratchColor.b);
       this.surface.push(rough, glow);
+      this.uvs?.push(uvs[i][0] + sheet, uvs[i][1]);
       this.pushSkin(skin ? skin(v, uvs[i][0], uvs[i][1]) : bone);
     });
     for (const index of kept) this.indices.push(base + index);
@@ -221,6 +223,7 @@ export class MeshBuilder {
     g.setAttribute("normal", new THREE.Float32BufferAttribute(this.normals, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(this.colors, 3));
     g.setAttribute("surface", new THREE.Float32BufferAttribute(this.surface, 2));
+    if (this.uvs) g.setAttribute("drape", new THREE.Float32BufferAttribute(this.uvs, 2));
     if (Object.keys(this.boneIndex).length) {
       g.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(this.skinIndex, 4));
       g.setAttribute("skinWeight", new THREE.Float32BufferAttribute(this.skinWeight, 4));

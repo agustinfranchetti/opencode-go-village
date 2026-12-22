@@ -1,4 +1,4 @@
-import { BufferGeometry, Camera, DepthTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, Matrix4, Mesh, NoBlending, NoToneMapping, Scene, ShaderMaterial, UnsignedIntType, Vector2, Vector3, WebGLRenderTarget } from "three";
+import { BufferGeometry, Camera, DepthTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, Matrix4, Mesh, NoBlending, NoToneMapping, Scene, ShaderMaterial, UnsignedByteType, UnsignedIntType, Vector2, Vector3, WebGLRenderTarget } from "three";
 
 const vertexShader = "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }";
 
@@ -77,6 +77,74 @@ void main() {
 }
 `;
 
+const shaftShader = `
+varying vec2 vUv;
+uniform sampler2D tSoft;
+uniform sampler2D tDepth;
+uniform vec4 uSunSpot;
+void main() {
+  vec2 ray = (uSunSpot.xy - vUv) / float(SAMPLES);
+  vec2 uv = vUv + ray * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  vec3 sum = vec3(0.0);
+  float fade = 1.0;
+  for (int i = 0; i < SAMPLES; i++) {
+    vec2 at = clamp(uv, 0.0, 1.0);
+    sum += min(texture2D(tSoft, at).rgb, vec3(6.0)) * step(0.99985, texture2D(tDepth, at).r) * fade;
+    uv += ray;
+    fade *= 0.975;
+  }
+  gl_FragColor = vec4(sum / float(SAMPLES), 1.0);
+}
+`;
+
+const presentShader = `
+varying vec2 vUv;
+uniform sampler2D tImage;
+uniform vec2 uSource;
+uniform float uSharp;
+uniform float uTimeSeed;
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec3 smoothed(vec2 uv) {
+  vec2 px = 1.0 / uSource;
+  vec3 mid = texture2D(tImage, uv).rgb;
+  float nw = luma(texture2D(tImage, uv + px * vec2(-0.5, 0.5)).rgb);
+  float ne = luma(texture2D(tImage, uv + px * vec2(0.5, 0.5)).rgb);
+  float sw = luma(texture2D(tImage, uv + px * vec2(-0.5, -0.5)).rgb);
+  float se = luma(texture2D(tImage, uv + px * vec2(0.5, -0.5)).rgb);
+  float m = luma(mid);
+  float low = min(m, min(min(nw, ne), min(sw, se)));
+  float high = max(m, max(max(nw, ne), max(sw, se)));
+  if (high - low < max(0.03, high * 0.09)) return mid;
+  vec2 along = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+  float damping = max((nw + ne + sw + se) * 0.03125, 0.0078125);
+  float scale = 1.0 / (min(abs(along.x), abs(along.y)) + damping);
+  along = clamp(along * scale, -8.0, 8.0) * px;
+  vec3 a = 0.5 * (texture2D(tImage, uv - along * 0.166667).rgb + texture2D(tImage, uv + along * 0.166667).rgb);
+  vec3 b = a * 0.5 + 0.25 * (texture2D(tImage, uv - along * 0.5).rgb + texture2D(tImage, uv + along * 0.5).rgb);
+  float l = luma(b);
+  return l < low || l > high ? a : b;
+}
+void main() {
+  vec2 px = 1.0 / uSource;
+  vec2 cell = vUv * uSource - 0.5;
+  vec2 f = fract(cell);
+  vec2 eased = f * f * (3.0 - 2.0 * f);
+  vec2 uv = mix(vUv, (floor(cell) + 0.5 + eased) * px, 0.5 * uSharp);
+  vec3 color = smoothed(uv);
+  if (uSharp > 0.0) {
+    vec3 n = texture2D(tImage, uv + vec2(0.0, px.y)).rgb;
+    vec3 s = texture2D(tImage, uv - vec2(0.0, px.y)).rgb;
+    vec3 e = texture2D(tImage, uv + vec2(px.x, 0.0)).rgb;
+    vec3 w = texture2D(tImage, uv - vec2(px.x, 0.0)).rgb;
+    vec3 floorColor = min(color, min(min(n, s), min(e, w)));
+    vec3 roof = max(color, max(max(n, s), max(e, w)));
+    color = clamp(color + (color * 4.0 - n - s - e - w) * 0.16 * uSharp, floorColor, roof);
+  }
+  color += (fract(sin(dot(gl_FragCoord.xy + uTimeSeed, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 160.0;
+  gl_FragColor = vec4(color, 1.0);
+}
+`;
+
 const finalShader = `
 varying vec2 vUv;
 uniform sampler2D tColor;
@@ -84,13 +152,13 @@ uniform sampler2D tDepth;
 uniform sampler2D tOcclusion;
 uniform sampler2D tBloom;
 uniform sampler2D tSoft;
+uniform sampler2D tShafts;
 uniform vec2 uTexel;
 uniform vec4 uLens;
 uniform vec4 uGrade;
 uniform vec4 uSunSpot;
 uniform vec3 uSunTint;
 uniform vec4 uRange;
-uniform float uTimeSeed;
 float linearDepth(vec2 uv) {
   float z = texture2D(tDepth, uv).r * 2.0 - 1.0;
   return 2.0 * uRange.x * uRange.y / (uRange.y + uRange.x - z * (uRange.y - uRange.x));
@@ -124,14 +192,10 @@ void main() {
   color = mix(color, texture2D(tSoft, vUv).rgb, blur);
   color += texture2D(tBloom, vUv).rgb * uGrade.y;
   if (uSunSpot.z > 0.001) {
-    vec2 ray = (uSunSpot.xy - vUv) / 14.0;
-    vec3 shaft = vec3(0.0);
-    vec2 uv = vUv + ray * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    for (int i = 0; i < 14; i++) {
-      shaft += texture2D(tSoft, clamp(uv, 0.0, 1.0)).rgb * step(uRange.y * 0.6, linearDepth(clamp(uv, 0.0, 1.0)));
-      uv += ray;
-    }
-    color += shaft / 14.0 * uSunTint * uSunSpot.z;
+    vec2 spread = uTexel * 4.0;
+    vec3 rays = texture2D(tShafts, vUv + spread * vec2(-1.0, -1.0)).rgb + texture2D(tShafts, vUv + spread * vec2(1.0, -1.0)).rgb;
+    rays += texture2D(tShafts, vUv + spread * vec2(-1.0, 1.0)).rgb + texture2D(tShafts, vUv + spread * vec2(1.0, 1.0)).rgb;
+    color += rays * 0.25 * uSunTint * uSunSpot.z;
   }
 #endif
   color *= uGrade.x;
@@ -145,7 +209,6 @@ void main() {
   float lid = smoothstep(0.0, 0.05, 0.56 * (1.0 - uGrade.w) - abs(q.y) + (1.0 - uGrade.w) * 0.12 * cos(q.x * 3.1));
   color *= uGrade.w > 0.001 ? lid : 1.0;
   color = mix(color * 12.92, 1.055 * pow(max(color, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, color));
-  color += (fract(sin(dot(gl_FragCoord.xy + uTimeSeed, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 160.0;
   gl_FragColor = vec4(color, 1.0);
 }
 `;
@@ -153,7 +216,7 @@ void main() {
 const LEVELS = {
   high: { samples: 4, mips: 5, occlusion: 12 },
   medium: { samples: 2, mips: 4, occlusion: 8 },
-  low: { samples: 0, mips: 0, occlusion: 0 },
+  low: { samples: 0, mips: 4, occlusion: 0 },
 };
 
 export function createPost(renderer) {
@@ -171,7 +234,10 @@ export function createPost(renderer) {
   const down = material(downShader, { tSource: { value: null }, uTexel: { value: new Vector2() }, uThreshold: { value: 0 } });
   const up = material(upShader, { tSource: { value: null }, tBase: { value: null }, uTexel: { value: new Vector2() } });
   const occlusion = material(occlusionShader, { tDepth: { value: null }, uUnproject: { value: new Matrix4() }, uProject: { value: new Matrix4() }, uTexel: { value: new Vector2() }, uRadius: { value: 0.55 } }, { SAMPLES: 12 });
+  const beams = material(shaftShader, { tSoft: { value: null }, tDepth: { value: null }, uSunSpot: { value: null } }, { SAMPLES: 22 });
+  const present = material(presentShader, { tImage: { value: null }, uSource: { value: new Vector2() }, uSharp: { value: 0 }, uTimeSeed: { value: 0 } });
   const final = material(finalShader, {
+    tShafts: { value: null },
     tColor: { value: null },
     tDepth: { value: null },
     tOcclusion: { value: null },
@@ -183,12 +249,15 @@ export function createPost(renderer) {
     uSunSpot: { value: { x: 0, y: 0, z: 0, w: 0 } },
     uSunTint: { value: { x: 1, y: 0.8, z: 0.6 } },
     uRange: { value: { x: 0.1, y: 500, z: 0, w: 0 } },
-    uTimeSeed: { value: 0 },
   });
+  beams.uniforms.uSunSpot = final.uniforms.uSunSpot;
 
   let level = LEVELS.high;
   let main = null;
   let shade = null;
+  let graded = null;
+  let shine = null;
+  let screen = 1;
   let mips = [];
   let ups = [];
   const size = new Vector2(1, 1);
@@ -197,8 +266,8 @@ export function createPost(renderer) {
 
   const release = () => {
     main?.depthTexture?.dispose();
-    for (const t of [main, shade, ...mips, ...ups]) t?.dispose();
-    main = shade = null;
+    for (const t of [main, shade, graded, shine, ...mips, ...ups]) t?.dispose();
+    main = shade = graded = shine = null;
     mips = [];
     ups = [];
   };
@@ -207,6 +276,8 @@ export function createPost(renderer) {
     release();
     main = target(size.x, size.y, { depthBuffer: true, samples: level.samples });
     main.depthTexture = new DepthTexture(size.x, size.y, UnsignedIntType);
+    graded = target(size.x, size.y, { type: UnsignedByteType });
+    if (level.mips) shine = target(size.x / 4, size.y / 4);
     if (level.occlusion) shade = target(size.x / 2, size.y / 2);
     for (let i = 0; i < level.mips; i++) mips.push(target(size.x / 2 ** (i + 1), size.y / 2 ** (i + 1)));
     for (let i = 1; i < level.mips - 1; i++) ups.push(target(size.x / 2 ** (i + 1), size.y / 2 ** (i + 1)));
@@ -229,8 +300,11 @@ export function createPost(renderer) {
       occlusion.needsUpdate = true;
       if (main) allocate();
     },
-    setSize(w, h) {
-      size.set(Math.max(1, Math.floor(w)), Math.max(1, Math.floor(h)));
+    setSize(w, h, wide = w) {
+      screen = wide;
+      const [x, y] = [Math.max(1, Math.floor(w)), Math.max(1, Math.floor(h))];
+      if (main && size.x === x && size.y === y) return;
+      size.set(x, y);
       allocate();
     },
     render(world, view, { sunDirection, sunTint, shafts, seed }) {
@@ -267,6 +341,12 @@ export function createPost(renderer) {
         spot.copy(view.position).addScaledVector(sunDirection, 100).project(view);
         const ahead = spot.z < 1 ? Math.max(0, 1 - Math.max(Math.abs(spot.x), Math.abs(spot.y)) / 1.6) : 0;
         Object.assign(u.uSunSpot.value, { x: spot.x * 0.5 + 0.5, y: spot.y * 0.5 + 0.5, z: ahead * shafts });
+        if (ahead * shafts > 0.001) {
+          beams.uniforms.tSoft.value = mips[1].texture;
+          beams.uniforms.tDepth.value = main.depthTexture;
+          pass(beams, shine);
+          u.tShafts.value = shine.texture;
+        }
         Object.assign(u.uSunTint.value, { x: sunTint.r, y: sunTint.g, z: sunTint.b });
       }
       u.tColor.value = main.texture;
@@ -274,12 +354,16 @@ export function createPost(renderer) {
       u.uTexel.value.set(1 / size.x, 1 / size.y);
       u.uRange.value.x = view.near;
       u.uRange.value.y = view.far;
-      u.uTimeSeed.value = seed % 61;
-      pass(final, null);
+      pass(final, graded);
+      present.uniforms.tImage.value = graded.texture;
+      present.uniforms.uSource.value.copy(size);
+      present.uniforms.uSharp.value = Math.min(1, Math.max(0.35, (screen / size.x - 1) * 1.6));
+      present.uniforms.uTimeSeed.value = seed % 61;
+      pass(present, null);
     },
     dispose() {
       release();
-      for (const m of [down, up, occlusion, final]) m.dispose();
+      for (const m of [down, up, occlusion, beams, present, final]) m.dispose();
       triangle.dispose();
     },
   };

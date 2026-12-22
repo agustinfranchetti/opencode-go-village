@@ -93,7 +93,7 @@ void main() {
   foam = clamp(foam + caps * 0.42 * (1.0 - smoothstep(14.0, 60.0, range)), 0.0, 1.0) * (0.55 + 0.45 * smoothstep(0.04, 0.3, lace));
   color = mix(color, (ambient * 0.55 + daylight * 0.75) * vec3(0.95, 0.98, 0.96), foam * 0.88);
 
-  float freeze = uSnow * smoothstep(1.15, 0.15, depth) * step(0.35, uSnow);
+  float freeze = uSnow * (1.0 - smoothstep(0.15, mix(1.15, 5.0, smoothstep(0.55, 0.95, uSnow)), depth)) * step(0.35, uSnow);
   float crack = 1.0 - smoothstep(0.0, 0.09, texture2D(uNoise, p * 0.07).a);
   float ice = smoothstep(0.32, 0.55, freeze + (churn - 0.5) * 0.35);
   color = mix(color, (ambient * 0.7 + daylight * 0.6) * mix(vec3(0.78, 0.88, 0.94), vec3(0.98), crack), ice * 0.85);

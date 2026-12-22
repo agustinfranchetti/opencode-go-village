@@ -24,7 +24,7 @@ float shake = since < 1.2 ? sin(since * 34.0) * exp(-since * 4.0) * 0.07 : 0.0;
 transformed.x += shake * position.y * 0.6;
 vec3 rootWorld = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 #ifdef CLEARING
-transformed *= smoothstep(uSight.z, uSight.z * 1.35 + 0.01, distance(rootWorld.xz, cameraPosition.xz));
+transformed *= smoothstep(uSight.z, uSight.z * 1.35 + 0.01, distance(rootWorld.xz, cameraPosition.xz)) * standsAside(rootWorld.xz);
 #endif
 transformed.xz += uWind.xy * (gust(rootWorld.xz) - 0.3) * uWind.z * aPart.z * position.y * position.y * 0.03;
 #else
@@ -68,13 +68,18 @@ varying vec3 vWorldUp;
 uniform vec4 uBuild;
 uniform vec4 uCrop;
 uniform vec4 uTintMix;
+uniform vec4 uHarm;
 #ifdef INSTANCED_LIFE
 varying float vLifeTint;
 #endif
 float gGlow;
+float gEmber = 0.0;
 `;
 
 const fragmentColor = `
+#ifndef INSTANCED_LIFE
+if (uHarm.y > 0.004 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) < uHarm.y) discard;
+#endif
 int kind = int(vPart.x + 0.5);
 vec3 paint = diffuseColor.rgb;
 vec4 fleck = texture2D(uNoise, vGrain * 0.33);
@@ -130,11 +135,22 @@ if (kind != 6 && kind != 10 && kind != 14) {
   float cover = smoothstep(0.22, 0.6, up + (coarse.g - 0.5) * 0.35) * smoothstep(0.15, 0.55, uSnow * (0.7 + 0.6 * coarse.r));
   paint = mix(paint, vec3(0.93, 0.95, 1.0), cover * 0.96);
 }
+#ifndef INSTANCED_LIFE
+if (uHarm.x > 0.0) {
+  float front = coarse.r * 0.5 + fleck.r * 0.3 + (1.0 - clamp(vLocal.y * 0.4, 0.0, 1.0)) * 0.3;
+  float edge = uHarm.x * 1.35 - front;
+  float soot = smoothstep(-0.12, 0.16, edge);
+  paint = mix(paint, vec3(0.035, 0.03, 0.028) * (0.6 + fleck.g), soot * 0.93);
+  if (kind == 6 || kind == 14) gGlow *= 1.0 - soot;
+  gEmber = uHarm.z * (smoothstep(0.1, 0.0, abs(edge - 0.02)) * 0.9 + 0.55 * smoothstep(0.66, 0.84, texture2D(uNoise, vGrain * 0.9 + uTime * 0.03).g) * soot);
+}
+#endif
 paint = mix(paint, uTintMix.rgb, uTintMix.w);
 diffuseColor.rgb = paint;
 `;
 
 const fragmentEmissive = `
+if (gEmber > 0.0) totalEmissiveRadiance += vec3(2.6, 0.62, 0.09) * gEmber * (0.75 + 0.25 * sin(uTime * 9.0 + vLocal.x * 7.0 + vLocal.y * 5.0));
 if (gGlow > 0.0) {
   float flicker = 0.9 + 0.1 * sin(uTime * 7.0 + vLocal.x * 5.0 + vLocal.z * 3.0);
   if (kind == 10) totalEmissiveRadiance += mix(vec3(0.5, 0.08, 0.01), vec3(3.0, 1.0, 0.2), texture2D(uNoise, vLocal.xz * 0.9 + uTime * 0.05).g) * uBuild.z;
@@ -160,6 +176,7 @@ export function matteUniforms() {
     uBuild: { value: { x: 1, y: 0, z: 1, w: 0 } },
     uCrop: { value: { x: -1, y: 0, z: 0, w: 0 } },
     uTintMix: { value: { x: 0, y: 0, z: 0, w: 0 } },
+    uHarm: { value: { x: 0, y: 0, z: 0, w: 0 } },
   };
 }
 

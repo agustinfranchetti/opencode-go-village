@@ -116,6 +116,8 @@ function bridgeModel(bridge, field) {
   return { geometry: k.geometry(), lamps: k.anchors.lamps, cx, cz, height };
 }
 
+const OPEN = new Set(["farm", "garden", "campfire"]);
+
 export function createBuildings(field, { onEmitters }) {
   const group = new Group();
   const records = new Map();
@@ -190,8 +192,26 @@ export function createBuildings(field, { onEmitters }) {
     }
     r.b = b;
     if (!instant && b.status === "done" && !wasDone) r.hop = 1;
-    if (wasDone !== (b.status === "done")) emittersDirty = true;
+    const heat = b.status === "done" ? Math.ceil(clamp(b.fire ?? 0) * 6) : 0;
+    if (wasDone !== (b.status === "done") || heat !== (r.heat ?? 0)) emittersDirty = true;
+    r.heat = heat;
     refreshSite(r);
+  };
+
+  const blaze = (r, o, fires, chimneys) => {
+    const { w, h } = r.b;
+    const heat = clamp(r.b.fire);
+    const tongues = Math.round(2 + heat * 7);
+    for (let i = 0; i < tongues; i++) {
+      const across = hash2(i * 3 + 1, r.seed * 91) - 0.5;
+      const along = hash2(i * 5 + 2, r.seed * 57) - 0.5;
+      const ridge = 1 - Math.abs(along) * 1.5;
+      const low = i % 3 === 1;
+      const y = r.model.height * (low ? 0.28 : 0.38 + 0.4 * ridge);
+      const push = low ? 1.12 : 0.85;
+      fires.push({ x: o.x + across * w * push, y: o.y + y, z: o.z + along * h * push, power: (0.7 + hash2(i, 7) * 0.7) * (0.55 + heat * 0.9), id: r.b.id, wild: true });
+    }
+    for (let i = 0; i < 1 + Math.round(heat * 2); i++) chimneys.push({ x: o.x + (hash2(i, 21) - 0.5) * w * 0.6, y: o.y + r.model.height * 0.8, z: o.z + (hash2(i, 22) - 0.5) * h * 0.6, power: 1.5 + heat * 1.9, glow: 1.2, soot: 1, id: r.b.id });
   };
 
   const collectEmitters = () => {
@@ -205,6 +225,7 @@ export function createBuildings(field, { onEmitters }) {
       fires.push(...r.model.fires.map(place));
       chimneys.push(...r.model.smoke.map((p) => ({ ...place(p), power: SMOKE_POWER[r.b.kind] ?? 0.5, glow: r.b.kind === "campfire" ? 1 : 0 })));
       lamps.push(...r.model.lamps.map((p, i) => ({ ...place(p), primary: i === 0 })));
+      if (r.b.fire > 0) blaze(r, o, fires, chimneys);
     }
     for (const bridge of bridges) lamps.push(...bridge.lamps.map(([x, y, z], i) => ({ x: bridge.cx + x, y, z: bridge.cz + z, primary: i === 0 })));
     return { fires, chimneys, lamps };
@@ -235,6 +256,17 @@ export function createBuildings(field, { onEmitters }) {
     const h = hour < 12 ? hour + 24 : hour;
     if (h > 17.4 + r.seed * 0.8 && h < late) return 1;
     return r.b.kind === "house" && hour > 5 + r.seed * 0.8 && hour < 7.4 ? 1 : 0.04;
+  };
+
+  const encloses = (r, x, y, z, room) => {
+    const { b } = r;
+    if (OPEN.has(b.kind)) return false;
+    const rise = (y - r.root.position.y) / (r.model.height * Math.max(0.3, r.progress));
+    if (rise > 1 + room) return false;
+    const margin = (rise > 0.42 ? 0.36 : -0.02) + room;
+    const inner = Math.min(x - b.x, b.x + b.w - x, z - b.y, b.y + b.h - z) + margin;
+    if (inner < 0) return false;
+    return rise < 0.52 + room + 0.48 * Math.min(1, inner / (Math.min(b.w, b.h) * 0.5));
   };
 
   return {
@@ -278,6 +310,13 @@ export function createBuildings(field, { onEmitters }) {
         build.x = r.progress;
         build.y = r.lit;
         build.z = r.b.status === "done" ? 1 : 0;
+        const harm = r.uniforms.uHarm.value;
+        const scorched = r.b.fire > 0 ? 0.1 + clamp(r.b.char ?? 0) * 0.85 : r.b.damaged ? 0.62 * (1 - r.progress * 0.8) : 0;
+        harm.x = r.harmed === undefined ? scorched : damp(harm.x, scorched, 0.9, dt);
+        if (harm.x < 0.003) harm.x = 0;
+        r.harmed = true;
+        harm.y = damp(harm.y, r.veiled ?? 0, 7, dt);
+        harm.z = damp(harm.z, r.heat ? 0.4 + r.heat * 0.1 : 0, 1.5, dt);
         if (r.b.kind === "farm") r.uniforms.uCrop.value.x = r.crop;
         if (r.site && r.b.status === "done" && r.progress >= 1) dropSite(r);
         if (r.hop > 0 && r.progress >= 1) {
@@ -315,12 +354,21 @@ export function createBuildings(field, { onEmitters }) {
       return best;
     },
     obstructs(x, y, z) {
-      for (const r of records.values()) {
-        const { b } = r;
-        if (b.kind === "farm" || b.kind === "garden" || b.kind === "campfire") continue;
-        if (x > b.x + 0.02 && x < b.x + b.w - 0.02 && z > b.y + 0.02 && z < b.y + b.h - 0.02 && y < r.root.position.y + r.model.height * 0.72 * Math.max(0.3, r.progress)) return true;
-      }
+      for (const r of records.values()) if (encloses(r, x, y, z, 0)) return true;
       return false;
+    },
+    veil(eye, target) {
+      for (const r of records.values()) {
+        r.veiled = 0;
+        if (!target || OPEN.has(r.b.kind)) continue;
+        const reach = eye.distanceTo(target);
+        for (let d = 0; d < reach - 0.25; d += 0.2) {
+          const k = d / reach;
+          if (!encloses(r, eye.x + (target.x - eye.x) * k, eye.y + (target.y - eye.y) * k, eye.z + (target.z - eye.z) * k, 0.18)) continue;
+          r.veiled = 1.02;
+          break;
+        }
+      }
     },
     canPlace(kind, x, y) {
       const spec = BUILDINGS[kind];

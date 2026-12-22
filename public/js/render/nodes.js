@@ -1,16 +1,17 @@
-import { DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Quaternion, Euler, Vector3 } from "three";
+import { Group, Matrix4, Quaternion, Euler, Vector3 } from "three";
 import { TERRAIN } from "/shared/content.js";
 import { createRng } from "/shared/rng.js";
 import { env } from "./env.js";
 import { crownGeometry, createFoliageMaterials, pineCrown } from "./foliage.js";
+import { Instances } from "./instances.js";
 import { Kit, MAT } from "./kit.js";
 import { createMatte, createMatteDepth, matteUniforms } from "./matte.js";
 import { damp, hash2, valueNoise } from "./noise.js";
 
 const BARK = { oak: "#6b4c34", maple: "#5f463a", birch: "#d9d2c4", cherry: "#5a3b36", poplar: "#7d6b52", pine: "#6e4a35" };
 
-function trunk(species, { height, girth, branches, lean = 0.08, seed = 1 }) {
-  const kit = new Kit(seed);
+function trunk(species, { height, girth, branches, lean = 0.08, seed = 1 }, coarse = false) {
+  const kit = new Kit(seed, coarse);
   const rng = createRng(seed * 31);
   const color = BARK[species];
   let at = [0, -0.15, 0];
@@ -36,10 +37,11 @@ function trunk(species, { height, girth, branches, lean = 0.08, seed = 1 }) {
     const elbow = [from[0] + Math.cos(a) * reach * 0.6, from[1] + reach * 0.42, from[2] + Math.sin(a) * reach * 0.6];
     const tip = [from[0] + Math.cos(a + 0.3) * reach, from[1] + reach * 0.98, from[2] + Math.sin(a + 0.3) * reach];
     kit.tubeBetween(from, elbow, girth * 0.42, girth * 0.26, 4, color);
+    if (coarse) continue;
     kit.tubeBetween(elbow, tip, girth * 0.26, 0.012, 4, color);
     kit.tubeBetween(elbow, [elbow[0] + Math.cos(a - 0.9) * reach * 0.45, elbow[1] + reach * 0.4, elbow[2] + Math.sin(a - 0.9) * reach * 0.45], girth * 0.18, 0.01, 3, color);
   }
-  if (species === "birch") {
+  if (species === "birch" && !coarse) {
     kit.varied = 0;
     for (let i = 0; i < 9; i++) {
       const a = rng.next() * 6.28;
@@ -61,8 +63,8 @@ const ARCHETYPES = {
   pineB: { species: "pine", tile: "needle", trunk: { height: 2.5, girth: 0.11, branches: 0, seed: 9, lean: 0.02 }, crown: () => pineCrown({ height: 2.95, radius: 0.85, layers: 7, seed: 8, base: 0.55 }) },
 };
 
-function berryBush(seed) {
-  const kit = new Kit(seed);
+function berryBush(seed, coarse = false) {
+  const kit = new Kit(seed, coarse);
   const rng = createRng(seed + 70);
   for (let i = 0; i < 5; i++) {
     const a = i * 1.3;
@@ -75,14 +77,17 @@ function berryBush(seed) {
     const ring = Math.sqrt(Math.max(0, 1 - y * y));
     const a = i * 2.39996;
     kit.extra = 0.02 + (i / berries) * 0.96;
-    kit.blob(Math.cos(a) * ring * 0.5, 0.36 + y * 0.34, Math.sin(a) * ring * 0.5, 0.052, 0.052, 0.052, rng.pick(colors), MAT.berry, { detail: 0 });
+    const tint = rng.pick(colors);
+    if (coarse && i % 2) continue;
+    const size = coarse ? 0.066 : 0.052;
+    kit.blob(Math.cos(a) * ring * 0.5, 0.36 + y * 0.34, Math.sin(a) * ring * 0.5, size, size, size, tint, MAT.berry, { detail: 0 });
   }
   kit.extra = 0;
   return kit.geometry();
 }
 
-function boulder(seed) {
-  const kit = new Kit(seed);
+function boulder(seed, coarse = false) {
+  const kit = new Kit(seed, coarse);
   const tones = ["#8d8780", "#9a9288", "#7f7c7b"];
   kit.blob(0, 0.2, 0, 0.42, 0.42, 0.36, tones[seed % 3], MAT.stone, { detail: 2, rough: 0.13, flat: true, seed });
   kit.extra = 0.3;
@@ -95,8 +100,8 @@ function boulder(seed) {
   return kit.geometry();
 }
 
-function stump() {
-  const kit = new Kit(5);
+function stump(coarse = false) {
+  const kit = new Kit(5, coarse);
   kit.tube(0, -0.1, 0, 0.21, 0.16, 0.34, 9, "#6b4c34", MAT.bark, { cap: false });
   kit.tube(0, 0.225, 0, 0.155, 0.15, 0.015, 9, "#d8b27c", MAT.wood);
   for (let i = 0; i < 4; i++) {
@@ -112,71 +117,6 @@ const position = new Vector3();
 const rotation = new Quaternion();
 const euler = new Euler();
 const scaleVector = new Vector3();
-const HIDDEN = new Matrix4().makeScale(0, 0, 0);
-
-class Batch {
-  constructor(parent, layers, capacity) {
-    this.parent = parent;
-    this.layers = layers;
-    this.free = [];
-    this.used = 0;
-    this.owners = [];
-    this.allocate(capacity);
-  }
-
-  allocate(capacity) {
-    const old = this.meshes;
-    const matrices = new InstancedBufferAttribute(new Float32Array(capacity * 16), 16).setUsage(DynamicDrawUsage);
-    const life = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
-    if (old) {
-      matrices.array.set(this.matrices.array);
-      life.array.set(this.life.array);
-      for (const mesh of old) this.parent.remove(mesh);
-    }
-    this.capacity = capacity;
-    this.matrices = matrices;
-    this.life = life;
-    this.meshes = this.layers.map(({ geometry, material, depth }) => {
-      const own = geometry.clone();
-      own.setAttribute("aLife", life);
-      const mesh = new InstancedMesh(own, material, 1);
-      mesh.instanceMatrix = matrices;
-      mesh.count = this.used;
-      mesh.customDepthMaterial = depth;
-      mesh.castShadow = mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      this.parent.add(mesh);
-      return mesh;
-    });
-  }
-
-  claim() {
-    const slot = this.free.pop() ?? this.used++;
-    if (slot >= this.capacity) this.allocate(Math.ceil(this.capacity * 1.6) + 16);
-    for (const mesh of this.meshes) mesh.count = this.used;
-    return slot;
-  }
-
-  release(slot) {
-    this.write(slot, HIDDEN, 0, -99, 0, 0);
-    this.free.push(slot);
-  }
-
-  write(slot, m, tint, shaken, fullness, growth) {
-    m.toArray(this.matrices.array, slot * 16);
-    this.life.array.set([tint, shaken, fullness, growth], slot * 4);
-    this.matrices.needsUpdate = true;
-    this.life.needsUpdate = true;
-  }
-
-  dispose() {
-    for (const mesh of this.meshes) {
-      this.parent.remove(mesh);
-      mesh.geometry.dispose();
-    }
-  }
-}
-
 export function createNodes(field) {
   const group = new Group();
   const uniforms = matteUniforms();
@@ -192,20 +132,20 @@ export function createNodes(field) {
 
   for (const [name, a] of Object.entries(ARCHETYPES)) {
     const leaves = foliageFor(a.species, a.tile);
-    batches[name] = new Batch(group, [
-      { geometry: trunk(a.species, a.trunk), material: solid, depth: solidDepth },
+    batches[name] = new Instances(group, [
+      { geometry: trunk(a.species, a.trunk), lod: trunk(a.species, a.trunk, true), material: solid, depth: solidDepth },
       { geometry: a.crown(), material: leaves.material, depth: leaves.depth },
-    ], 96);
+    ], 96, { radius: 2.5, middle: 1.9 });
   }
   const bushLeaves = foliageFor("bush", "round");
   for (const v of [0, 1]) {
-    batches[`berry${v}`] = new Batch(group, [
-      { geometry: berryBush(v), material: solid, depth: solidDepth },
+    batches[`berry${v}`] = new Instances(group, [
+      { geometry: berryBush(v), lod: berryBush(v, true), material: solid, depth: solidDepth },
       { geometry: crownGeometry([[0, 0.38, 0, 0.42], [0.2, 0.3, 0.12, 0.3], [-0.2, 0.32, -0.1, 0.3]], { density: 95, seed: 50 + v, size: 0.27 }), material: bushLeaves.material, depth: bushLeaves.depth },
-    ], 64);
+    ], 64, { radius: 0.95, middle: 0.4 });
   }
-  for (const v of [0, 1, 2]) batches[`rock${v}`] = new Batch(group, [{ geometry: boulder(v + 1), material: solid, depth: solidDepth }], 48);
-  batches.stump = new Batch(group, [{ geometry: stump(), material: solid, depth: solidDepth }], 32);
+  for (const v of [0, 1, 2]) batches[`rock${v}`] = new Instances(group, [{ geometry: boulder(v + 1), lod: boulder(v + 1, true), material: solid, depth: solidDepth }], 48, { radius: 0.85, middle: 0.3 });
+  batches.stump = new Instances(group, [{ geometry: stump(), lod: stump(true), material: solid, depth: solidDepth }], 32, { radius: 0.6, middle: 0.1 });
 
   const speciesFor = (x, y, variant) => {
     const terrain = field.terrain[field.index(x, y)];
@@ -371,6 +311,9 @@ export function createNodes(field) {
         active.delete(r);
         if (r.dying) batches[r.batch].release(r.slot);
       }
+    },
+    cull(sight) {
+      for (const batch of Object.values(batches)) batch.cull(sight);
     },
     raycast(origin, direction, limit) {
       let best = null;

@@ -6,9 +6,10 @@ import { blocked, readingTime, settle, splitSpeech } from "./fx/speech.js";
 import { clamp, smooth } from "./rig/builder.js";
 
 const TONES = new Set(["warm", "neutral", "cold", "playful", "angry", "sad", "afraid"]);
+const toneFor = (tone) => (tone === "hostile" ? "angry" : TONES.has(tone) ? tone : "neutral");
 const LIMITS = {
-  god: { speech: 6, thought: 3, dots: 5, emotes: 7, names: 7, range: 62, thoughtRange: 30, dotRange: 26, nameRange: 24 },
-  near: { speech: 5, thought: 2, dots: 3, emotes: 5, names: 6, range: 24, thoughtRange: 9, dotRange: 11, nameRange: 9 },
+  god: { speech: 5, thought: 2, dots: 5, emotes: 7, names: 7, range: 62, thoughtRange: 30, dotRange: 26, nameRange: 24 },
+  near: { speech: 3, thought: 1, dots: 3, emotes: 5, names: 6, range: 24, thoughtRange: 9, dotRange: 11, nameRange: 9 },
 };
 const RISE = { house: 2, church: 3.4, townhall: 3, watchtower: 3.2, tavern: 2.6, storehouse: 2.2, workshop: 2, school: 2.4, kitchen: 2.1, shrine: 1.6, market: 1.6, statue: 1.4, well: 1, farm: 0.2, garden: 0.5, campfire: 0.3 };
 const REACT_EMOTES = { stare: "stare", greet: "greet", kneel: "kneel", follow: "follow", flee: "fear" };
@@ -160,7 +161,7 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
   function speak(id, text, options = {}) {
     if (id !== GOD && !people.has(id)) return;
     const { kind = "speech", tone, ...rest } = options;
-    voiceOf(id).say(kind, text, { now, size: near ? 170 : 105, tone: TONES.has(tone) ? tone : "neutral", ...rest });
+    voiceOf(id).say(kind, text, { now, size: near ? 125 : 90, tone: toneFor(tone), ...rest });
   }
 
   const EVENTS = {
@@ -223,7 +224,7 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
     const { left = 0, right = 0, bottom = 0 } = state.insets ?? {};
     const down = (0.5 - view3.y * 0.5) * height;
     if (across < left - 40 || across > width - right + 40 || down > height * 1.07 - bottom || view3.y > 1.3) return null;
-    return { x: across, y: down, distance, caption: false };
+    return { x: across, y: down, distance, caption: false, face: 0.21 * (id === GOD && avatar.form === "giant" ? 4 : 1) * (height / distance), drop: (near ? 0.24 : 0.34) * (height / distance) };
   }
 
   function update(dt, state = {}) {
@@ -263,6 +264,8 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
     const used = { speech: 0, thought: 0, dots: 0, emotes: 0, names: 0 };
     const allow = (what, wanted) => wanted && used[what] < Math.ceil(limits[what] * thrift) && Boolean(++used[what]);
     const visible = [];
+    const faces = [];
+    for (const { voice, place } of entries) if (place.face > 9 && faces.length < 14 && !voice.hiddenBehind) faces.push({ owner: voice.id, x: place.x, y: place.y + place.drop - place.face * 0.25, r: place.face });
     for (const entry of entries) {
       const { voice, place, tick, chosen, pointed, speaks } = entry;
       const special = chosen || pointed;
@@ -283,9 +286,9 @@ export function createBubbles({ camera, container = document.body, heightAt = ()
       const half = (w * scale) / 2;
       const west = left + half + 8;
       const x = clamp(place.x, west, Math.max(west, width - right - half - 8));
-      visible.push({ entry, scale, box: { x, y: Math.max(place.y, top + h * scale + 8), w: w * scale, h: h * scale, still: !line }, z: Math.round(1000 - Math.min(d, 90) * 10 + (special ? 1000 : 0)) });
+      visible.push({ entry, scale, box: { x, y: Math.max(place.y, top + h * scale + 8), w: w * scale, h: h * scale, still: !line, owner: voice.id }, z: Math.round(1000 - Math.min(d, 90) * 10 + (special ? 1000 : 0)) });
     }
-    const laid = settle(visible.map((v) => v.box), { left, width: width - right, top: top + 6 });
+    const laid = settle(visible.map((v) => v.box), { left, width: width - right, top: top + 6, faces, reach: near ? 210 : 130 });
     visible.forEach(({ entry, scale, box, z }, i) => {
       const { voice } = entry;
       const { dx, shift, fits } = laid[i];

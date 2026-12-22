@@ -5,8 +5,8 @@ import { clamp, damp, smoothstep } from "./noise.js";
 
 const HOURS = {
   night: { zenith: "#0c1a40", horizon: "#2c4a78", fog: "#20375c", hemiSky: "#6f8fd6", hemiGround: "#2c3a4c", hemi: 1.25 },
-  dusk: { zenith: "#45609f", horizon: "#ffab6b", fog: "#d99a7c", hemiSky: "#b7a6cf", hemiGround: "#8a5f4c", hemi: 1.6 },
-  day: { zenith: "#2a72c4", horizon: "#c6e0ec", fog: "#b3d2e0", hemiSky: "#b4d3f2", hemiGround: "#857a4e", hemi: 1.45 },
+  dusk: { zenith: "#4467b8", horizon: "#ffae62", fog: "#eda878", hemiSky: "#c3b2cf", hemiGround: "#a8703f", hemi: 1.6 },
+  day: { zenith: "#2a72c4", horizon: "#c6e0ec", fog: "#a9d0e6", hemiSky: "#b4d3f2", hemiGround: "#857a4e", hemi: 1.45 },
 };
 
 const WEATHER = {
@@ -100,7 +100,9 @@ void main() {
     float tall = (0.115 - layer * 0.03) * smoothstep(0.28, 0.75, ridge(a, 2.0 + layer, 0.13 + layer * 0.27)) + 0.004;
     float mask = smoothstep(tall, tall - 0.0025, h) * step(-0.02, h);
     vec3 peak = mix(uFogTint, uZenith * 0.42, 0.22 + layer * 0.1);
-    peak = mix(peak, mix(uFogTint, vec3(0.95), 0.5) * (0.35 + 0.65 * day), smoothstep(0.055, 0.1, h + (ridge(a, 9.0, 0.7) - 0.5) * 0.04) * 0.4);
+    float crest = texture2D(uNoise, vec2(a * 26.0 + layer, h * 5.0)).g;
+    float cap = smoothstep(0.052, 0.085, h + (crest - 0.5) * 0.045) * smoothstep(0.35, 0.6, crest + (h - tall) * 4.0 + 0.25);
+    peak = mix(peak, mix(uFogTint, vec3(0.95), 0.5 * day) * (0.12 + 0.88 * day + 0.25 * uMood.z), cap * 0.4 * smoothstep(0.1, 0.5, day));
     color = mix(color, mix(uFogTint, peak, smoothstep(-0.01, 0.06, h) * 0.8 + 0.1), mask * (1.0 - uMood.w));
   }
   gl_FragColor = vec4(color, 1.0);
@@ -142,14 +144,15 @@ export function createSky(scene) {
   const upward = new Vector3();
   const forward = new Vector3();
   const anchor = new Vector3();
-  const warm = new Color("#ff8f45");
+  const warm = new Color("#ff9440");
+  const slant = new Vector3();
   const noon = new Color("#fff0d2");
   const moonlight = new Color("#86a6ff");
-  const state = { night: 0, light: 1, gloom: 0, wind: 0.3, sunHeight: 1, lightning: 0, snow: 0, wet: 0 };
+  const state = { night: 0, light: 1, gloom: 0, golden: 0, wind: 0.3, sunHeight: 1, lightning: 0, snow: 0, wet: 0, shadow: { right, upward, x: 0, y: 0, span: 20 } };
   let fresh = true;
 
   const mix = (elevation) => {
-    const day = smoothstep(0.02, 0.42, elevation);
+    const day = smoothstep(0.08, 0.33, elevation);
     const night = 1 - smoothstep(-0.26, 0.0, elevation);
     const dusk = 1 - day - night;
     for (const key of ["zenith", "horizon", "fog", "hemiSky", "hemiGround"]) {
@@ -194,14 +197,16 @@ export function createSky(scene) {
 
       const orb = uniforms.uOrb.value.set(Math.cos(angle), elevation, tilt).normalize();
       const moon = uniforms.uMoon.value.set(-Math.cos(angle) * 0.9, -elevation * 0.8, 0.62).normalize();
-      const sunUp = smoothstep(-0.01, 0.2, elevation);
+      const sunUp = smoothstep(-0.02, 0.1, elevation);
+      const golden = sunUp * (1 - smoothstep(0.12, 0.62, elevation));
+      state.golden = golden;
       const moonUp = smoothstep(0.02, 0.25, -elevation);
       const bySun = elevation > -0.01;
       const direction = bySun ? orb : moon;
       const clear = 1 - mood.gloom;
       sun.color.copy(bySun ? warm : moonlight);
       if (bySun) sun.color.lerp(noon, smoothstep(0.02, 0.5, elevation));
-      sun.intensity = bySun ? 3.9 * sunUp * (0.12 + 0.88 * clear) : 1.55 * moonUp * (0.3 + 0.7 * clear);
+      sun.intensity = bySun ? (3.9 + golden * 1.5) * sunUp * (0.12 + 0.88 * clear) : 1.55 * moonUp * (0.3 + 0.7 * clear);
 
       state.lightning = Math.max(0, state.lightning - dt * 3.2);
       const bolt = state.lightning > 0 ? state.lightning * (0.6 + 0.4 * Math.sin(state.lightning * 40)) : 0;
@@ -223,12 +228,16 @@ export function createSky(scene) {
 
       hemisphere.color.copy(tone.hemiSky);
       hemisphere.groundColor.copy(tone.hemiGround);
-      hemisphere.intensity = tone.hemi * (1 - mood.gloom * 0.22) + bolt * 3;
+      hemisphere.intensity = tone.hemi * (1 - mood.gloom * 0.22 * (1 - night)) * (1 + night * mood.gloom * 0.35) + bolt * 3;
 
       scene.fog.color.copy(uniforms.uFogTint.value);
       const air = atmosphere.fogAir.value;
       air.x = mood.fog * (1 + night * 0.5 + dusk * 0.8);
       air.y = mood.falloff;
+      const early = smoothstep(4.2, 5.6, hour) * (1 - smoothstep(7.2, 9.4, hour));
+      const late = smoothstep(18.2, 20.5, hour) * 0.45 + (hour < 5 ? 0.45 : 0);
+      air.z = damp(air.z, clamp(Math.max(early, late) * (1 - mood.wet) + mood.wet * 0.25) * (1 - mood.wind * 0.35), fresh ? 1e6 : 1.2, dt);
+      air.w += dt * 0.012 * (0.6 + mood.wind);
       scene.fog.near = 0.12 / air.x;
       scene.fog.far = 4 / air.x;
       Object.assign(atmosphere.fogSun.value, { x: direction.x, y: direction.y, z: direction.z });
@@ -258,14 +267,18 @@ export function createSky(scene) {
         shadow.right = shadow.top = span;
         shadow.updateProjectionMatrix();
       }
-      forward.copy(direction);
+      slant.copy(direction).setY(Math.max(direction.y, 0.3)).normalize();
+      forward.copy(slant);
       right.set(0, 1, 0).cross(forward).normalize();
       upward.copy(forward).cross(right);
       const texel = (span * 2) / sun.shadow.mapSize.x;
+      sun.shadow.normalBias = 0.016 + texel * 1.5;
+      sun.shadow.radius = clamp(0.07 / texel, 1.6, 3.2);
       const snap = (axis) => Math.round(focus.dot(axis) / texel) * texel;
       anchor.set(0, 0, 0).addScaledVector(right, snap(right)).addScaledVector(upward, snap(upward)).addScaledVector(forward, focus.dot(forward));
+      Object.assign(state.shadow, { x: anchor.dot(right), y: anchor.dot(upward), span });
       sun.target.position.copy(anchor);
-      sun.position.copy(anchor).addScaledVector(direction, 95);
+      sun.position.copy(anchor).addScaledVector(slant, 95);
       fresh = false;
     },
     seasons: SEASONS,

@@ -7,6 +7,7 @@ export const EMOTES = {
   bored: draw("#8a7a66", `<circle class="f" cx="7" cy="17" r="3"/><circle class="f" cx="16" cy="17" r="3"/><circle class="f" cx="25" cy="17" r="3"/>`),
   fear: draw("#b0371f", `<path class="f" d="M13 4h6l-1.5 15h-3z"/><circle class="f" cx="16" cy="25" r="2.8"/>`),
   hurt: draw("#c03a2b", `<path class="f" d="M12.5 5h7v7.5H27v7h-7.5V27h-7v-7.5H5v-7h7.5z"/>`),
+  ill: draw("#6d9a3a", `<path class="f" d="M13 4a3.5 3.5 0 017 0v13a7 7 0 11-7 0z"/><path d="M16.5 9v12" stroke="#fff8e6" stroke-width="2.4" stroke-linecap="round"/><circle cx="16.5" cy="22.5" r="3.2" fill="#fff8e6"/>`),
   love: draw("#d8385f", `<path class="f" d="M16 28C2 18 6 5 16 11.5 26 5 30 18 16 28z"/>`),
   friend: draw("#d99a1e", `<path class="f" d="M16 3l3.7 8.4 9.1.9-6.9 6 2 9L16 22.7 8.1 27.3l2-9-6.9-6 9.1-.9z"/>`),
   rival: draw("#8b2fc9", `<path class="f" d="M18 2L6 18h8l-3 12 15-18h-9z"/>`),

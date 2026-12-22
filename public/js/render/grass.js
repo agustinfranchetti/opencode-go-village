@@ -2,7 +2,7 @@ import { BufferAttribute, DoubleSide, Group, InstancedBufferAttribute, Instanced
 import { createRng } from "/shared/rng.js";
 import { enhance, env, overlayGlsl } from "./env.js";
 import { ground, groundGlsl } from "./palette.js";
-import { clamp } from "./noise.js";
+import { clamp, smoothstep } from "./noise.js";
 
 const FAR_CHUNK = 9;
 const NEAR_CHUNK = 4;
@@ -35,6 +35,9 @@ float tall = uGrassHeight * grow * (0.5 + 0.75 * patchy + 0.4 * aSpot.z) * (1.0 
 float turn = aSpot.z * 6.283 + aSpot.w * 31.0;
 mat2 spin = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));
 vec2 across = spin * vec2(aBlade.x, aBlade.z);
+#ifndef TRAMPLE
+across *= 1.0 + 1.5 * smoothstep(16.0, 64.0, distance(root, cameraPosition.xz));
+#endif
 float tip = aBlade.y;
 float wind = gust(root);
 vec2 lean = uWind.xy * (wind - 0.28) * (0.35 + uWind.z * 1.5) + uWind.xy * sin(uTime * (2.4 + aSpot.z * 1.8) + root.x * 1.7 + root.y) * 0.07 * (0.4 + uWind.z);
@@ -82,6 +85,7 @@ function bladeGeometry(blades, segments, width) {
   const verts = [];
   const petals = [];
   const index = [];
+  const coarse = [];
   for (let b = 0; b < blades; b++) {
     const angle = rng.next() * Math.PI * 2;
     const radius = b === 0 ? 0 : 0.06 + rng.next() * 0.17;
@@ -104,14 +108,16 @@ function bladeGeometry(blades, segments, width) {
     petals.push(0);
     const last = start + (segments - 1) * 2;
     index.push(last, last + 1, last + 2);
+    coarse.push(start, start + 1, last + 2);
   }
-  return { verts, petals, index };
+  return { verts, petals, index, coarse };
 }
 
 function flowerGeometry() {
   const verts = [];
   const petals = [];
   const index = [];
+  const coarse = [];
   const stalks = [[0, 0, 1], [0.13, 0.05, 0.78], [-0.07, 0.12, 0.88]];
   for (const [x, z, h] of stalks) {
     let start = verts.length / 3;
@@ -126,13 +132,14 @@ function flowerGeometry() {
       verts.push(x, h, z, x + Math.cos(a - 0.5) * r, h + 0.09, z + Math.sin(a - 0.5) * r, x + Math.cos(a + 0.5) * r, h + 0.09, z + Math.sin(a + 0.5) * r);
       petals.push(1, 1, 1);
       index.push(o, o + 1, o + 2);
+      if (k % 2 === 0) coarse.push(o, o + 1, o + 2);
     }
     start = verts.length / 3;
     verts.push(x - 0.014, h + 0.07, z - 0.012, x + 0.014, h + 0.07, z - 0.012, x, h + 0.07, z + 0.018);
     petals.push(2, 2, 2);
     index.push(start, start + 1, start + 2);
   }
-  return { verts, petals, index };
+  return { verts, petals, index, coarse };
 }
 
 function scatter(count, extent, seed) {
@@ -146,13 +153,13 @@ function scatter(count, extent, seed) {
     const j = Math.floor(rng.next() * (i + 1));
     [spots[i], spots[j]] = [spots[j], spots[i]];
   }
-  return new InstancedBufferAttribute(new Float32Array(spots.slice(0, count).flat()), 4);
+  return spots.slice(0, count);
 }
 
 const LEVELS = {
   high: { near: 24, far: 10, nearReach: 14, flowers: 2.4, segments: 3, blades: 5 },
   medium: { near: 15, far: 7, nearReach: 10, flowers: 1.6, segments: 2, blades: 4 },
-  low: { near: 0, far: 5, nearReach: 0, flowers: 0.35, segments: 1, blades: 3 },
+  low: { near: 13, far: 6, nearReach: 7, flowers: 1.1, segments: 2, blades: 3 },
 };
 
 export function createGrass(field) {
@@ -160,6 +167,7 @@ export function createGrass(field) {
   const petals = { value: ["#f7f1e3", "#f2c531", "#d9534a", "#7f7ad6", "#e58fb8"].map((hex) => env.uRingColor.value.clone().set(hex)) };
   const bloom = { value: 1 };
   let layers = [];
+  let settled = false;
 
   const makeMaterial = (kind, reach, height, trample) => {
     const material = new MeshLambertMaterial({ side: DoubleSide });
@@ -184,29 +192,97 @@ export function createGrass(field) {
     });
   };
 
-  const makeLayer = ({ blades, spots, material, extent, tiles }) => {
+  const maskAt = (x, z) => {
+    const { image } = field.maskTexture;
+    const { x: margin, y: scale } = field.uniforms.uFieldMap.value;
+    const u = clamp((x + margin) * scale * image.width - 0.5, 0, image.width - 1);
+    const v = clamp((z + margin) * scale * image.height - 0.5, 0, image.height - 1);
+    let peak = 0;
+    for (const j of [Math.floor(v), Math.ceil(v)]) for (const i of [Math.floor(u), Math.ceil(u)]) peak = Math.max(peak, image.data[(j * image.width + i) * 4]);
+    return peak / 255;
+  };
+
+  const colonyAt = (x, z) => {
+    const { image } = env.uNoise.value;
+    const wrap = (v) => ((Math.round(v * image.width - 0.5) % image.width) + image.width) % image.width;
+    return image.data[(wrap(z * 0.029 + 0.71) * image.width + wrap(x * 0.029 + 0.71)) * 4 + 1] / 255;
+  };
+
+  const makeLayer = ({ blades, scattered, material, extent, tiles, grows }) => {
     const position = new BufferAttribute(new Float32Array(blades.verts), 3);
     const petal = new BufferAttribute(new Float32Array(blades.petals), 1);
     const normal = new BufferAttribute(new Float32Array(blades.verts.map((_, i) => (i % 3 === 1 ? 1 : 0))), 3);
-    const index = new BufferAttribute(new Uint16Array(blades.index), 1);
+    const fine = new BufferAttribute(new Uint16Array(blades.index), 1);
+    const coarse = new BufferAttribute(new Uint16Array(blades.coarse), 1);
+    const sorted = grows ? null : [...scattered].sort((p, q) => p[3] - q[3]);
+    const shared = sorted && new InstancedBufferAttribute(new Float32Array(sorted.flat()), 4);
     const meshes = tiles.map(([x, z]) => {
       const geometry = new InstancedBufferGeometry();
-      geometry.setIndex(index);
+      geometry.setIndex(fine);
       geometry.setAttribute("position", position);
       geometry.setAttribute("aBlade", position);
       geometry.setAttribute("normal", normal);
       geometry.setAttribute("aPetal", petal);
-      geometry.setAttribute("aSpot", spots);
-      geometry.instanceCount = spots.count;
+      geometry.setAttribute("aSpot", shared ?? new InstancedBufferAttribute(new Float32Array(scattered.length * 4), 4));
+      geometry.instanceCount = 0;
       geometry.boundingSphere = new Sphere(new Vector3(extent / 2, 1, extent / 2), extent * 0.8 + 2.5);
       const mesh = new Mesh(geometry, material);
       mesh.position.set(x, 0, z);
       mesh.receiveShadow = true;
+      mesh.userData.alive = 0;
       group.add(mesh);
       return mesh;
     });
-    return { meshes, material, spots };
+    const sow = (mesh) => {
+      const spots = mesh.geometry.attributes.aSpot;
+      let alive = 0;
+      for (const spot of scattered) {
+        if (!grows(mesh.position.x + spot[0], mesh.position.z + spot[1], spot[3])) continue;
+        spots.array.set(spot, alive * 4);
+        alive++;
+      }
+      mesh.userData.alive = alive;
+      spots.needsUpdate = true;
+    };
+    const choose = (mesh, near) => {
+      const index = near ? fine : coarse;
+      if (mesh.geometry.index !== index) mesh.geometry.setIndex(index);
+    };
+    return { meshes, material, extent, sow, choose, sorted, stale: new Set(grows ? meshes : []) };
   };
+
+  const peaks = new Map();
+  const peakOf = (x, z) => {
+    const key = `${x},${z}`;
+    if (!peaks.has(key)) {
+      let peak = 0;
+      for (let j = 0; j <= NEAR_CHUNK * 2; j++) for (let i = 0; i <= NEAR_CHUNK * 2; i++) peak = Math.max(peak, maskAt(x + i / 2, z + j / 2));
+      peaks.set(key, Math.min(1, peak + 0.08));
+    }
+    return peaks.get(key);
+  };
+
+  const countBelow = (sorted, limit) => {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (sorted[middle][3] < limit) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+
+  field.onChange(({ x0, y0, x1, y1 }) => {
+    peaks.clear();
+    for (const layer of layers) {
+      if (layer.sorted) continue;
+      for (const mesh of layer.meshes) {
+        const { x, z } = mesh.position;
+        if (x < x1 + 1 && x + layer.extent > x0 - 1 && z < y1 + 1 && z + layer.extent > y0 - 1) layer.stale.add(mesh);
+      }
+    }
+  });
 
   const clear = () => {
     for (const layer of layers) {
@@ -221,19 +297,22 @@ export function createGrass(field) {
 
   const setQuality = (quality) => {
     clear();
+    settled = false;
     const level = LEVELS[quality];
     const farTiles = [];
     for (let z = -FAR_CHUNK; z < field.size + FAR_CHUNK; z += FAR_CHUNK) for (let x = -FAR_CHUNK; x < field.size + FAR_CHUNK; x += FAR_CHUNK) farTiles.push([x, z]);
     const far = makeLayer({
       blades: bladeGeometry(level.blades, 1, quality === "low" ? 0.05 : 0.036),
-      spots: scatter(Math.round(level.far * FAR_CHUNK * FAR_CHUNK), FAR_CHUNK, 11),
+      grows: (x, z, w) => maskAt(x, z) > w * 0.92,
+      scattered: scatter(Math.round(level.far * FAR_CHUNK * FAR_CHUNK), FAR_CHUNK, 11),
       material: makeMaterial("far", { x: -2, y: 1, z: 900, w: 1 }, 0.27, false),
       extent: FAR_CHUNK,
       tiles: farTiles,
     });
     const flowers = makeLayer({
       blades: flowerGeometry(),
-      spots: scatter(Math.round(level.flowers * FAR_CHUNK * FAR_CHUNK), FAR_CHUNK, 23),
+      grows: (x, z, w) => maskAt(x, z) > w * 0.92 && colonyAt(x, z) > 0.4,
+      scattered: scatter(Math.round(level.flowers * FAR_CHUNK * FAR_CHUNK), FAR_CHUNK, 23),
       material: makeMaterial("flower", { x: -2, y: 1, z: 900, w: 1 }, 0.33, false),
       extent: FAR_CHUNK,
       tiles: farTiles,
@@ -243,8 +322,8 @@ export function createGrass(field) {
       const reach = level.nearReach;
       const cells = Math.ceil(reach / NEAR_CHUNK) * 2 + 1;
       const near = makeLayer({
-        blades: bladeGeometry(level.blades, level.segments, 0.02),
-        spots: scatter(level.near * NEAR_CHUNK * NEAR_CHUNK, NEAR_CHUNK, 37),
+        blades: bladeGeometry(level.blades, level.segments, quality === "low" ? 0.026 : 0.02),
+        scattered: scatter(level.near * NEAR_CHUNK * NEAR_CHUNK, NEAR_CHUNK, 37),
         material: makeMaterial("near", { x: -2, y: 1, z: reach, w: reach * 0.55 }, 0.24, true),
         extent: NEAR_CHUNK,
         tiles: Array.from({ length: cells * cells }, () => [0, 0]),
@@ -262,8 +341,18 @@ export function createGrass(field) {
       bloom.value = value;
     },
     update(focus, camera) {
-      const near = layers[2];
+      const [far, flowers, near] = layers;
       const lift = camera.position.y - field.gridHeight(focus.x, focus.z);
+      let budget = settled ? 6 : Infinity;
+      settled = true;
+      for (const layer of [far, flowers]) {
+        for (const mesh of layer?.stale ?? []) {
+          if (budget-- <= 0) break;
+          layer.sow(mesh);
+          layer.stale.delete(mesh);
+        }
+      }
+      const eye = camera.position;
       if (near) {
         const half = (near.cells - 1) / 2;
         const ox = Math.floor(focus.x / NEAR_CHUNK) - half;
@@ -272,15 +361,26 @@ export function createGrass(field) {
           const x = (ox + (i % near.cells)) * NEAR_CHUNK;
           const z = (oz + Math.floor(i / near.cells)) * NEAR_CHUNK;
           mesh.position.set(x, 0, z);
-          const gap = Math.hypot(x + NEAR_CHUNK / 2 - focus.x, z + NEAR_CHUNK / 2 - focus.z);
-          mesh.visible = lift < 24 && gap < near.reach + NEAR_CHUNK * 0.7 && x > -10 && z > -10 && x < field.size + 6 && z < field.size + 6;
+          const inside = lift < 24 && x > -10 && z > -10 && x < field.size + 6 && z < field.size + 6;
+          const gap = Math.hypot(Math.max(0, x - focus.x, focus.x - x - NEAR_CHUNK), Math.max(0, z - focus.z, focus.z - z - NEAR_CHUNK));
+          const presence = 1 - smoothstep(near.reach * 0.45, near.reach, gap);
+          const count = inside && presence > 0 ? countBelow(near.sorted, Math.min(peakOf(x, z) / 0.92, presence * 1.15)) : 0;
+          mesh.visible = count > 0;
+          mesh.geometry.instanceCount = count;
+          near.choose(mesh, Math.hypot(x + NEAR_CHUNK / 2 - eye.x, eye.y - field.gridHeight(x, z), z + NEAR_CHUNK / 2 - eye.z) < 6.5);
         });
       }
-      for (const mesh of layers[1]?.meshes ?? []) mesh.visible = bloom.value > 0.04 && lift < 45;
-      for (const mesh of layers[0]?.meshes ?? []) {
-        const d = Math.hypot(mesh.position.x + FAR_CHUNK / 2 - camera.position.x, camera.position.y, mesh.position.z + FAR_CHUNK / 2 - camera.position.z);
-        mesh.geometry.instanceCount = Math.round(layers[0].spots.count * clamp(1.25 - d / 130, 0.45, 1));
-      }
+      const spread = (layer, thin, fine, shown) => {
+        for (const mesh of layer?.meshes ?? []) {
+          const d = Math.hypot(mesh.position.x + FAR_CHUNK / 2 - eye.x, eye.y, mesh.position.z + FAR_CHUNK / 2 - eye.z);
+          const count = shown ? Math.round(mesh.userData.alive * clamp(1.15 - (d - 12) / 75, thin, 1)) : 0;
+          mesh.visible = count > 0;
+          mesh.geometry.instanceCount = count;
+          layer.choose(mesh, d < fine);
+        }
+      };
+      spread(far, 0.4, 0, true);
+      spread(flowers, 0.6, 16, bloom.value > 0.04 && lift < 45);
     },
     dispose: clear,
   };

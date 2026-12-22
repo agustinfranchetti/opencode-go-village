@@ -25,23 +25,28 @@ export const readingTime = (text, pace = 0.05) => Math.min(8.5, Math.max(1.9, 1.
 
 const SIDEWAYS = [0, -0.3, 0.3, -0.62, 0.62, -0.95, 0.95];
 
-export function settle(boxes, { gap = 5, reach = 130, step = 9, left = 0, width = Infinity, top = 6 } = {}) {
+export function settle(boxes, { gap = 5, reach = 130, step = 9, left = 0, width = Infinity, top = 6, faces = [] } = {}) {
   const placed = [];
   const clear = (x, y, w, h) => placed.every((p) => x - w / 2 >= p.x + p.w / 2 + gap || x + w / 2 <= p.x - p.w / 2 - gap || y - h >= p.y + gap || y <= p.y - p.h - gap);
-  return boxes.map(({ x, y, w, h, still }) => {
+  const shows = (x, y, w, h, owner) => faces.every((f) => f.owner === owner || x - w / 2 >= f.x + f.r || x + w / 2 <= f.x - f.r || y - h >= f.y + f.r || y <= f.y - f.r);
+  return boxes.map(({ x, y, w, h, still, owner }) => {
     let best = null;
-    for (const side of still ? [0] : SIDEWAYS) {
-      const dx = side * w;
-      if (dx && (x + dx - w / 2 < left + 4 || x + dx + w / 2 > width - 4)) continue;
-      for (let up = 0; up <= (still ? 3 * step : reach); up += step) {
-        const cost = up + Math.abs(dx) * 0.75;
-        if ((best && cost >= best.cost) || (up && y - up - h < top)) break;
-        if (clear(x + dx, y - up, w, h)) {
-          best = { dx, shift: up, cost };
-          break;
+    const search = (polite) => {
+      for (const side of still ? [0] : SIDEWAYS) {
+        const dx = side * w;
+        if (dx && (x + dx - w / 2 < left + 4 || x + dx + w / 2 > width - 4)) continue;
+        for (let up = 0; up <= (still ? 3 * step : reach); up += step) {
+          const cost = up + Math.abs(dx) * 0.75;
+          if ((best && cost >= best.cost) || (up && y - up - h < top)) break;
+          if (clear(x + dx, y - up, w, h) && (!polite || shows(x + dx, y - up, w, h, owner))) {
+            best = { dx, shift: up, cost };
+            break;
+          }
         }
       }
-    }
+    };
+    if (faces.length) search(true);
+    if (!best && (!still || !faces.length)) search(false);
     if (!best) return { dx: 0, shift: 0, fits: false };
     placed.push({ x: x + best.dx, y: y - best.shift, w, h });
     return { dx: best.dx, shift: best.shift, fits: true };

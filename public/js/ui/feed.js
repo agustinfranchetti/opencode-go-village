@@ -4,24 +4,7 @@ import { portrait } from "./portrait.js";
 import { iconButton } from "./widgets.js";
 import { t } from "../i18n.js";
 
-const SHOWN = 4;
-const TICKER_MS = 9000;
 const TOAST_MS = 3600;
-
-export function createTicker({ describe }) {
-  const node = h("ul.ticker", { "aria-live": "polite", "aria-label": t("menu.chronicle") });
-  return {
-    node,
-    event(e) {
-      if (!describe.inTicker(e)) return;
-      const line = h("li", { class: describe.tone(e) }, icon(describe.icon(e)), h("span", {}, describe.parts(e)));
-      node.append(line);
-      while (node.childElementCount > SHOWN) node.firstChild.remove();
-      setTimeout(() => line.classList.add("gone"), TICKER_MS);
-      setTimeout(() => line.remove(), TICKER_MS + 900);
-    },
-  };
-}
 
 export function createToasts() {
   const node = h("div.toasts", { role: "status", "aria-live": "polite" });
@@ -40,7 +23,7 @@ export function createToasts() {
 }
 
 export function createMedals({ state, actions }) {
-  const entries = [["book", "chronicle", () => actions.toggle("book")], ["rival", "rival", () => actions.toggle("rival")], ["mind", "minds", () => actions.toggle("minds")], ["settings", "settings", () => actions.toggle("settings")], ["help", "help", () => actions.toggle("help")]];
+  const entries = [["book", "chronicle", () => actions.toggle("book")], ["rival", "rival", () => actions.toggle("rival")], ["mind", "minds", () => actions.toggle("minds")], ["camera", "photo", () => actions.photo()], ["settings", "settings", () => actions.toggle("settings")], ["help", "help", () => actions.toggle("help")]];
   const node = h("nav.medals", { "aria-label": t("menu.more") });
   const buttons = new Map(entries.map(([glyph, key, run]) => [key, iconButton(glyph, t(`menu.${key}`), () => {
     node.classList.remove("open");
@@ -48,8 +31,18 @@ export function createMedals({ state, actions }) {
   }, { class: "medal leaf" })]));
   node.append(iconButton("menu", t("menu.more"), () => node.classList.toggle("open"), { class: "medal leaf menu-toggle" }), ...buttons.values());
   const dot = h("span.dot");
+  const pulse = h("span.pulse");
+  buttons.get("minds").append(pulse);
+  const feel = () => {
+    const { mode, models = [], demo } = state.minds ?? {};
+    const live = mode === "live" && !demo;
+    pulse.className = `pulse ${!live ? "offline" : models.some((m) => m.state === "ok" || m.state === "idle") ? "live" : "failing"}`;
+  };
+  feel();
+  const off = state.on("patch", (data) => data.minds && feel());
   return {
     node,
+    dispose: off,
     mark(open) {
       for (const [key, button] of buttons) button.setAttribute("aria-expanded", String(open === key || (open === "book" && key === "chronicle")));
       if (open === "rival") dot.remove();

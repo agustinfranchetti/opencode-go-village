@@ -1,7 +1,7 @@
 import { capitalize, t } from "../i18n.js";
 import { fill, h } from "./dom.js";
 import { icon } from "./icons.js";
-import { CATEGORIES, TOOLS, tilePicked } from "./powers.js";
+import { CATEGORIES, nearestPerson, TOOLS, tilePicked } from "./powers.js";
 import { closeButton } from "./widgets.js";
 
 export function createGodbar({ state, net, view, actions, describe, audio }) {
@@ -46,12 +46,14 @@ export function createGodbar({ state, net, view, actions, describe, audio }) {
       async apply(extra) {
         const { ok, text } = await actions.power({ power, ...ctx.params, ...extra }, { quiet: true });
         if (active === ctx) ctx.say(text, ok);
+        if (ok && spec.once) setTimeout(() => active === ctx && putDown(), 1100);
         return ok;
       },
       redraw: () => draw(ctx),
     };
     Object.assign(ctx.params, spec.start?.(ctx), preset);
     ctx.line = line;
+    ctx.controls = h("div.controls");
     active = ctx;
     shelf.hidden = true;
     tray.hidden = false;
@@ -73,7 +75,8 @@ export function createGodbar({ state, net, view, actions, describe, audio }) {
   function draw(ctx) {
     prompt(ctx);
     fill(tray, h("header", {}, icon(ctx.power, { size: 32 }), h("div", {}, h("h2", {}, t(`power.${ctx.power}`)), h("p", {}, t(`power.${ctx.power}.hint`))), ctx.line, closeButton(putDown)),
-      ctx.spec.controls?.(ctx));
+      ctx.controls);
+    fill(ctx.controls, ctx.spec.controls?.(ctx));
     tray.setAttribute("aria-label", t(`power.${ctx.power}`));
   }
 
@@ -110,17 +113,23 @@ export function createGodbar({ state, net, view, actions, describe, audio }) {
     niches.set(id, h("button.niche", { type: "button", "aria-expanded": "false", onclick: () => openCategory(id) }, icon(glyph, { size: 29 }), h("span", {}, t(`gods.${id}`))));
   }
 
+  const off = state.on("patch", (data) => {
+    if (!active?.spec.live || !(data.citizens || data.buildings || data.removedBuildings || data.society)) return;
+    const fresh = h("div", {}, active.spec.controls(active));
+    if (fresh.textContent !== active.controls.textContent) active.controls.replaceChildren(...fresh.childNodes);
+  });
+
   const will = createWill({ state, net, describe, actions, audio });
   const doorway = h("button.doorway", { type: "button", "aria-label": t("gods.descendLong"), onclick: () => actions.openDescend() }, h("span.arch", {}, icon("human", { size: 48 }), t("gods.descend")));
   const altar = h("div.altar", {}, h("div.niches.leaf", {}, [...niches.values()]), doorway);
   const node = h("section.predella", { "aria-label": t("gods.bar") }, will.answer, shelf, tray, will.node, altar);
 
   return {
-    node, take, back, reserve: () => altar.offsetHeight + 80, putDown, focusWill: () => will.focus(),
+    node, take, back, active: () => Boolean(active || category), reserve: () => altar.offsetHeight + 80, putDown, focusWill: () => will.focus(),
     openIndex: (i) => CATEGORIES[i] && openCategory(CATEGORIES[i].id),
     pick(pick) {
       if (!active?.spec.pick) return Boolean(active?.spec.drop);
-      active.spec.pick(active, pick);
+      active.spec.pick(active, active.spec.people && !pick.citizen ? { ...pick, citizen: nearestPerson(state, pick) } : pick);
       return true;
     },
     pickPerson(citizen) {
@@ -134,6 +143,7 @@ export function createGodbar({ state, net, view, actions, describe, audio }) {
       return true;
     },
     dispose() {
+      off();
       will.dispose();
       if (active) release();
     },
@@ -197,9 +207,13 @@ function createWill({ state, net, describe, actions, audio }) {
       const done = reply.results.filter((r) => r.ok);
       const rows = reply.results.map((r) => h(r.ok ? "li" : "li.no", {}, icon(r.ok ? "check" : "close", { size: 19 }), r.ok ? capitalize(describe.deed(r.power, r.params, r)) : `${t(`power.${r.power}`)}: ${describe.failure(r)}`));
       const title = !reply.results.length ? reply.note || t("will.nothing") : done.length === reply.results.length ? t("will.done") : done.length ? t("will.partly") : t("will.failed");
+      if (reply.note && rows.length) rows.push(h("li", {}, icon("light", { size: 19 }), reply.note));
       show(title, rows);
-      if (done.length) {
+      if (reply.ok) {
         input.value = "";
+        input.blur();
+      }
+      if (done.length) {
         audio.play("deed");
         actions.willDone?.(done);
       }

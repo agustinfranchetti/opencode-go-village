@@ -1,20 +1,25 @@
 import { capitalize, getLanguage, setLanguage, t, tEnum } from "../i18n.js";
 import { createAmbience } from "../audio/ambience.js";
 import { createBook } from "./book.js";
+import { createCinema, openingShots, tourShots } from "./cinema.js";
 import { createPlaceCard, createVillagerCard } from "./card.js";
 import { createDescriber } from "./describe.js";
 import { createConversations, createDialogue } from "./dialogue.js";
 import { fill, h, isTyping, prefersCalm } from "./dom.js";
-import { createLens, createMedals, createTicker, createToasts } from "./feed.js";
+import { createLens, createMedals, createToasts } from "./feed.js";
 import { createGodbar } from "./godbar.js";
+import { createGuide } from "./guide.js";
+import { createHerald, placeOf, weightOf } from "./herald.js";
 import { icon } from "./icons.js";
-import { createMinds } from "./minds.js";
+import { createMinds, describeTrouble, mindsVerdict, PROVIDERS } from "./minds.js";
+import { createPhoto } from "./photo.js";
 import { createPrefs } from "./prefs.js";
 import { createRival } from "./rival.js";
 import { createSaints } from "./saints.js";
-import { createCoach, createDescend, createHelp, createSettings, createTitle } from "./sheets.js";
+import { createDescend, createHelp, createSettings, createTitle } from "./sheets.js";
 import { createState } from "./state.js";
 import { createTopbar, SPEEDS } from "./topbar.js";
+import { troubleOf } from "./trouble.js";
 import { createWalk } from "./walk.js";
 
 const FEED_LIMIT = 700;
@@ -27,7 +32,7 @@ export function createApp({ root, net, loadView }) {
   const prefs = createPrefs();
   setLanguage(prefs.get("language") ?? "es");
   const audio = createAmbience({ state, prefs });
-  const conversations = createConversations({ state, net });
+  const conversations = createConversations({ state, net, explain: (error) => actions.explain(error) });
   const describe = createDescriber({ state, onPerson: (id) => actions.meet(id) });
   let view = null;
   let hud = null;
@@ -36,7 +41,9 @@ export function createApp({ root, net, loadView }) {
   let panel = null;
   let sheet = null;
   let dialogue = null;
-  let coach = null;
+  let guide = null;
+  let cinema = null;
+  let photo = null;
   let before = null;
   let opener = null;
   let pending = null;
@@ -116,6 +123,7 @@ export function createApp({ root, net, loadView }) {
       document.exitPointerLock?.();
       dialogue = createDialogue({
         id, state, conversations, inPerson, onclose: closeDialogue,
+        attend: net.attend,
         speak: (who, text) => (state.modeKind() === "avatar" ? net.act({ kind: "talk", target: who, text }) : net.say(who, text)),
       });
       hud.node.append(dialogue.node);
@@ -217,15 +225,99 @@ export function createApp({ root, net, loadView }) {
       if (state.modeKind() === "avatar") actions.ascend();
       else if (state.modeKind() !== "god") actions.watch(null);
       state.select(null);
-      startCoach();
+      prefs.set("taught", false);
+      openScene();
+    },
+    goTo(place) {
+      if (state.modeKind() === "avatar") return;
+      if (state.modeKind() !== "god") actions.watch(null);
+      if (panel && innerWidth < 1100) closePanel();
+      closeDialogue();
+      if (place.citizen) return actions.meet(place.citizen);
+      if (place.building) {
+        if (panel?.right) closePanel();
+        state.select({ kind: "building", id: place.building });
+        return show((v) => v.focus(place.building, 16));
+      }
+      state.select(null);
+      show((v) => v.focus({ x: place.x, y: place.y }, 16));
+    },
+    photo() {
+      if (photo) {
+        photo.dispose();
+        photo.node.remove();
+        photo = null;
+        document.body.classList.remove("photo");
+        return arrange();
+      }
+      if (!view || !hud) return;
+      closeSheet();
+      closePanel();
+      closeDialogue();
+      photo = createPhoto({ state, view, audio, onclose: actions.photo, ontour: actions.tour });
+      hud.node.after(photo.node);
+      document.body.classList.add("photo");
+      document.activeElement?.blur();
+      show((v) => v.frame?.({}));
+    },
+    tour() {
+      if (cinema) return cinema.end();
+      if (!view || !hud) return;
+      closeSheet();
+      closePanel();
+      closeDialogue();
+      const back = state.mode;
+      play(tourShots({ state, describe, latest: recentNews }), t("cinema.exit"), () => {
+        if (back !== state.mode || back !== "god") {
+          setMode(back);
+          show((v) => v.setMode(back));
+        }
+      });
     },
     willDone(results) {
       const person = results.map((r) => r.params?.citizen ?? r.affected?.[0]).find((id) => state.citizens.has(id));
       const spot = results.find((r) => Number.isFinite(r.params?.x) && Number.isFinite(r.params?.y))?.params;
-      if (spot) show((v) => v.focus({ x: spot.x, y: spot.y }));
-      else if (person && results.length === 1) show((v) => v.focus(person));
+      const vast = results.some((r) => VAST_POWERS.has(r.power) || r.params?.citizen === "all");
+      const { center } = state.world;
+      if (spot) {
+        const places = results.map((r) => r.params).filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y));
+        const middle = { x: places.reduce((sum, p) => sum + p.x, 0) / places.length, y: places.reduce((sum, p) => sum + p.y, 0) / places.length };
+        const spread = Math.max(...places.map((p) => Math.hypot(p.x - middle.x, p.y - middle.y) + (p.radius ?? 0)));
+        show((v) => v.focus(middle, Math.min(64, Math.max(...results.map((r) => FRAME[r.power] ?? 16)) + spread * 2.4)));
+      } else if (vast && center) show((v) => v.focus({ x: center.x, y: center.y }, 44));
+      else if (person && results.length === 1) show((v) => v.focus(person, 11));
     },
   };
+
+  function recentNews() {
+    return state.feed.slice(-160).filter((e) => state.time - (e.t ?? 0) < 90 && weightOf(e) >= 3).reverse().map((event) => ({ event, place: placeOf(event, state) }));
+  }
+
+  function play(shots, hint, done) {
+    guide?.end();
+    state.select(null);
+    hud.herald.clear();
+    cinema = createCinema({ view, shots, hint, calm: document.documentElement.dataset.calm === "true", onend: () => {
+      cinema = null;
+      document.body.classList.remove("cinema");
+      done?.();
+      arrange();
+    } });
+    root.append(cinema.node);
+    document.body.classList.add("cinema");
+    document.activeElement?.blur();
+    show((v) => v.frame?.({}));
+    cinema.start();
+  }
+
+  function openScene() {
+    if (!view) return;
+    play(openingShots({ state, calm: document.documentElement.dataset.calm === "true" }), t("opening.skip"), () => {
+      const center = state.world.center;
+      if (center) show((v) => v.focus({ x: center.x, y: center.y }, 27));
+      setTimeout(startGuide, 900);
+    });
+  }
 
   function whereToLand() {
     const chosen = state.find(state.selection);
@@ -241,6 +333,7 @@ export function createApp({ root, net, loadView }) {
   function setMode(mode) {
     state.setMode(mode);
     document.body.dataset.mode = state.modeKind();
+    net.embody(state.modeKind() === "avatar");
     arrange();
   }
 
@@ -265,16 +358,17 @@ export function createApp({ root, net, loadView }) {
     const god = kind === "god";
     hud.godbar.node.hidden = !god || Boolean(dialogue);
     hud.saints.node.hidden = !god || panel?.kind === "book";
-    hud.ticker.node.hidden = panel?.kind === "book" || (dialogue && innerWidth < 760);
+    hud.herald.node.hidden = panel?.kind === "book" || Boolean(sheet) || (dialogue && innerWidth < 1100);
     hud.medals.node.hidden = kind === "avatar";
     for (const node of hud.topbar.nodes) node.classList.toggle("away", kind === "avatar");
     if (hud.lens) hud.lens.node.hidden = Boolean(dialogue);
-    if (hud.card) hud.card.node.hidden = !god || Boolean(panel?.right) || (panel && innerWidth < 1560) || (dialogue && innerWidth < 1560);
+    if (hud.card) hud.card.node.hidden = !god || Boolean(panel?.right) || (panel && innerWidth < 1560) || Boolean(dialogue);
     document.body.classList.toggle("has-card", Boolean(hud.card && !hud.card.node.hidden));
     document.body.classList.toggle("has-right", Boolean(panel?.right));
+    document.body.classList.toggle("has-talk", Boolean(dialogue));
     document.body.classList.toggle("has-left", Boolean(panel && !panel.right));
     hud.medals.mark(panel?.kind ?? sheet?.kind ?? null);
-    show((v) => v.frame?.(openWindow()));
+    if (!cinema && !photo) show((v) => v.frame?.(openWindow()));
   }
 
   function openWindow() {
@@ -361,23 +455,27 @@ export function createApp({ root, net, loadView }) {
     arrange();
   }
 
-  function startCoach() {
-    coach?.end();
-    coach = createCoach({ state, onend: () => {
-      coach = null;
-      prefs.set("taught", true);
-    } });
-    hud.node.append(coach.node);
+  function startGuide() {
+    guide?.end();
+    if (!hud || cinema || prefs.get("taught")) return;
+    guide = createGuide({
+      state, view, onmeet: (id) => actions.meet(id), onend: () => {
+        guide = null;
+        prefs.set("taught", true);
+      },
+      busy: () => Boolean(cinema || photo || sheet || panel || dialogue || hud.godbar.active()),
+    });
+    hud.node.append(...guide.nodes);
   }
 
   function build() {
     const node = h("div.stage");
     const parts = { state, net, view: view ?? BLIND, actions, describe, audio };
     hud = {
-      node, topbar: createTopbar(parts), saints: createSaints(parts), medals: createMedals(parts), ticker: createTicker(parts), toasts: createToasts(), godbar: createGodbar(parts),
+      node, topbar: createTopbar(parts), saints: createSaints(parts), medals: createMedals(parts), herald: createHerald(parts), toasts: createToasts(), godbar: createGodbar(parts),
       card: null, lens: null, walk: null, modeKey: "",
     };
-    node.append(...hud.topbar.nodes, hud.saints.node, hud.ticker.node, hud.medals.node, hud.godbar.node, hud.toasts.node);
+    node.append(...hud.topbar.nodes, hud.saints.node, hud.herald.node, hud.medals.node, hud.godbar.node, hud.toasts.node);
     fill(root, node, title?.node);
     renderCard();
     if (offline) node.append(outage);
@@ -388,7 +486,7 @@ export function createApp({ root, net, loadView }) {
     closeSheet();
     closePanel();
     closeDialogue();
-    for (const part of [hud.topbar, hud.saints, hud.godbar, hud.card, hud.lens, hud.walk]) part?.dispose?.();
+    for (const part of [hud.topbar, hud.saints, hud.medals, hud.godbar, hud.card, hud.lens, hud.walk]) part?.dispose?.();
     hud.node.remove();
     hud = null;
   }
@@ -399,22 +497,39 @@ export function createApp({ root, net, loadView }) {
       openTitle();
       return;
     }
-    const taught = Boolean(coach);
-    coach?.end();
+    const guided = Boolean(guide);
+    guide?.end();
+    if (guided) prefs.set("taught", false);
+    if (photo) actions.photo();
+    cinema?.end();
     tearDown();
     build();
     if (kept.panel) openPanel(kept.panel);
     if (kept.sheet && kept.sheet !== "descend") openSheet(kept.sheet);
     if (kept.talk) actions.talk(kept.talk);
-    if (taught) startCoach();
+    if (guided) startGuide();
   }
 
   function openTitle() {
     title?.node.remove();
     title = createTitle({ prefs, actions, onenter: enter });
     root.append(title.node);
-    if (state.ready && view) title.ready(t("title.day", { day: state.day, n: state.living().length }));
+    if (state.ready && view) welcome();
     else if (state.ready) title.say(t("app.building"));
+  }
+
+  function welcome() {
+    const minds = state.minds ?? {};
+    const models = (minds.models ?? []).filter((m) => m.state !== "missing").length;
+    const verdict = mindsVerdict(minds);
+    const minding = verdict === "offline" ? t("title.minds.offline") : verdict === "failing" ? t("title.minds.failing") : t(models === 1 ? "title.minds.one" : "title.minds", { n: models });
+    const greet = (latest) => title?.ready(`${t("title.day", { day: state.day, n: state.living().length })} ${minding}`, latest);
+    greet();
+    if (state.day < 2) return;
+    net.history({ types: ["died", "tale", "revived", "law", "built", "bond"], limit: 40 }).then(({ events }) => {
+      const best = events.map((e) => e.data).filter((e) => e.type !== "died" || state.citizens.get(e.from)?.alive === false).reverse().sort((a, b) => weightOf(b) - weightOf(a))[0];
+      if (best) greet(t("title.latest", { what: h("span", {}, describe.parts(best)).textContent.replace(/\.$/, "") }));
+    }, () => {});
   }
 
   function enter() {
@@ -424,8 +539,8 @@ export function createApp({ root, net, loadView }) {
     title = null;
     prefs.set("met", true);
     document.activeElement?.blur();
-    show((v) => v.arrive?.());
-    if (!prefs.get("taught")) setTimeout(startCoach, 1500);
+    if (!prefs.get("taught") && view) openScene();
+    warnOfMinds();
   }
 
   let offline = false;
@@ -461,6 +576,7 @@ export function createApp({ root, net, loadView }) {
     view.on("drop", (event) => hud?.godbar.drop({ ...event, citizen: idOf(event.citizen) }));
     view.on("move", (move) => net.move(move));
     view.on("mode", (mode) => {
+      if (cinema) return;
       if (state.modeKind() === "avatar" && mode === "god") return actions.ascend();
       if (JSON.stringify(mode) !== JSON.stringify(state.mode)) setMode(mode);
     });
@@ -504,6 +620,7 @@ export function createApp({ root, net, loadView }) {
     if (!state.ready) return;
     state.patch(data);
     show((v) => v.patch(data));
+    if (data.minds) warnOfMinds();
   });
   net.on("event", (event) => {
     if (!state.ready) return;
@@ -513,7 +630,7 @@ export function createApp({ root, net, loadView }) {
     show((v) => v.event(event));
     audio.event(event);
     if (dialogue && event.type === "say" && event.to === "player" && event.from === dialogue.id) audio.play("voice");
-    hud?.ticker.event(event);
+    if (!cinema) hud?.herald.event(event);
     hud?.medals.event(event);
     state.emit("feed", event);
   });
@@ -529,12 +646,14 @@ export function createApp({ root, net, loadView }) {
     const data = pending;
     pending = null;
     show((v) => v.init(data));
-    title?.ready(t("title.day", { day: state.day, n: state.living().length }));
+    if (title) welcome();
   }
 
   function backOut() {
     if (sheet) return closeSheet();
-    if (coach) return coach.end();
+    if (cinema) return cinema.end();
+    if (photo) return actions.photo();
+    if (guide && !dialogue && !panel && !state.selection) return guide.end();
     if (dialogue) return closeDialogue();
     if (hud.walk?.closeAsides()) return;
     if (panel) return closePanel();
@@ -544,14 +663,33 @@ export function createApp({ root, net, loadView }) {
     state.select(null);
   }
 
+  let lastHelped = 0;
+  function nextInNeed() {
+    const needy = state.living().filter(troubleOf).sort((a, b) => troubleOf(b).urgency - troubleOf(a).urgency);
+    if (!needy.length) return actions.toast(t("trouble.none"));
+    actions.meet(needy[lastHelped++ % needy.length].id);
+  }
+
+  let warned = "";
+  function warnOfMinds() {
+    const providers = Object.entries(state.minds?.providers ?? {}).filter(([, p]) => p.state === "paused");
+    const key = providers.map(([id]) => id).join();
+    if (key === warned || !hud) return;
+    warned = key;
+    for (const [id, provider] of providers) {
+      hud.herald.post({ key: `mind${id}`, weight: 5, tone: "blood", glyph: "minds", content: `${PROVIDERS[id] ?? id}: ${describeTrouble(provider.trouble)}`, onopen: () => actions.toggle("minds"), life: 30000 });
+    }
+  }
+
   const chosenOne = () => state.selectedCitizen()?.id ?? state.modeTarget();
   const KEYS = {
     Space: () => actions.togglePause(), Comma: () => actions.stepSpeed(-1), Period: () => actions.stepSpeed(1),
     KeyT: () => chosenOne() && actions.talk(chosenOne()),
     KeyG: () => chosenOne() && actions.watch("follow", chosenOne()),
     KeyV: () => chosenOne() && actions.watch("eyes", chosenOne()),
-    KeyB: () => actions.openDescend(), KeyC: () => actions.toggle("book"), KeyO: () => actions.toggle("rival"), KeyM: () => actions.toggle("minds"),
+    KeyB: () => actions.openDescend(), KeyC: () => actions.toggle("book"), KeyO: () => actions.toggle("rival"), KeyM: () => actions.toggle("minds"), KeyL: () => nextInNeed(),
   };
+  const PHOTO_KEYS = { KeyF: () => photo.take(), KeyG: () => photo.toggleVoices(), KeyK: () => actions.tour(), KeyH: () => actions.photo() };
   const WALK_KEYS = { KeyE: () => hud.walk.interact(), KeyQ: () => hud.walk.toggleWheel() };
 
   function onKey(event) {
@@ -562,6 +700,16 @@ export function createApp({ root, net, loadView }) {
       return backOut();
     }
     if (isTyping() || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (cinema) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return cinema.end();
+    }
+    if (photo && PHOTO_KEYS[event.code]) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return event.repeat ? undefined : PHOTO_KEYS[event.code]();
+    }
     const onControl = document.activeElement?.matches?.("button, a, input, [role=tab]");
     if (onControl && ["Space", "Enter"].includes(event.code)) return;
     if (event.key === "?") return actions.toggle("help");
@@ -570,6 +718,9 @@ export function createApp({ root, net, loadView }) {
       return actions.toast(t(prefs.get("sound") ? "settings.soundOn" : "settings.soundOff"));
     }
     if (sheet) return;
+    if (!event.repeat && event.code === "KeyH") return actions.photo();
+    if (!event.repeat && event.code === "KeyK") return actions.tour();
+    if (photo && event.code !== "Space") return;
     const digit = /^(Digit|Numpad)([1-9])$/.exec(event.code)?.[2];
     if (state.modeKind() === "avatar") {
       if (WALK_KEYS[event.code]) {
@@ -626,4 +777,6 @@ export function createApp({ root, net, loadView }) {
   return { start, state, actions };
 }
 
-const BLIND = { setTool() {}, setMode() {}, focus() {}, select() {}, nearestTarget: () => null, on() {} };
+const VAST_POWERS = new Set(["weather", "season", "time", "omen", "law"]);
+const FRAME = { meteor: 32, lightning: 28, terraform: 26, build: 20, plant: 22, spawn_animal: 16, spawn_villager: 12 };
+const BLIND = { setTool() {}, setMode() {}, focus() {}, select() {}, nearestTarget: () => null, project: () => null, on() {} };

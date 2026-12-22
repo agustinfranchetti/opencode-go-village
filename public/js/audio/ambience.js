@@ -77,6 +77,13 @@ export function createAmbience({ state, prefs }) {
     prayer: () => engine.breath(),
     rival: () => engine.omen(),
     bond: (e) => e.kind !== "rival" && engine.chime(0.5),
+    tale(e) {
+      if (["birth", "wedding", "foundling", "arcDone", "answered", "feverOver", "reconciled"].includes(e.kind)) engine.chime(0.8);
+      else if (e.kind === "fire") for (const at of [0, 420, 840]) setTimeout(() => engine?.bell(1.2), at);
+      else if (["funeral", "fireLost", "hungry"].includes(e.kind)) engine.bell(0.5);
+      else if (["wolvesNear", "bearNear", "stormComing"].includes(e.kind)) engine.omen();
+      else if (e.kind === "bolt") engine.thunder(1);
+    },
     power(e) {
       if (e.power === "lightning") engine.thunder(1);
       else if (e.power === "meteor") engine.impact();
@@ -93,6 +100,7 @@ export function createAmbience({ state, prefs }) {
     play(name) {
       if (!engine || !prefs.get("sound")) return;
       if (name === "tick") engine.tap();
+      else if (name === "shutter") engine.shutter();
       else if (name === "voice") engine.voice();
       else if (name === "descend") engine.sweep(false);
       else if (name === "ascend") engine.sweep(true);

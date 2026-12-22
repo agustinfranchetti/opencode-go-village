@@ -1,5 +1,6 @@
 const INPUT_REPEAT_MS = 60;
 const INPUT_KEEPALIVE_MS = 300;
+const PRESENCE_MS = 2000;
 
 export class ApiError extends Error {
   constructor(code, status, message) {
@@ -19,6 +20,7 @@ export function createNet() {
   let input = { dx: 0, dy: 0, run: false };
   let sentAt = 0;
   let sentKey = "";
+  let embodied = false;
 
   const emit = (type, data) => listeners.get(type)?.forEach((fn) => fn(data));
 
@@ -79,7 +81,7 @@ export function createNet() {
     const moving = input.dx !== 0 || input.dy !== 0;
     const key = `${input.dx.toFixed(2)},${input.dy.toFixed(2)},${input.run}`;
     const idle = performance.now() - sentAt;
-    if (key !== sentKey || (moving && idle > INPUT_KEEPALIVE_MS)) sendInput();
+    if (key !== sentKey || (moving && idle > INPUT_KEEPALIVE_MS) || (embodied && idle > PRESENCE_MS)) sendInput();
   }, INPUT_REPEAT_MS);
 
   return {
@@ -91,6 +93,9 @@ export function createNet() {
     },
     move(next) {
       input = { dx: Number(next.dx) || 0, dy: Number(next.dy) || 0, run: Boolean(next.run) };
+    },
+    embody(inside) {
+      embodied = inside;
     },
     halt() {
       input = { dx: 0, dy: 0, run: false };
@@ -104,6 +109,7 @@ export function createNet() {
     power: (action) => request("/api/power", action),
     will: (text, selection) => request("/api/will", { text, selection }),
     say: (to, text) => request("/api/say", { to, text }),
+    attend: (to) => request("/api/attend", { to }).catch(() => null),
     rivalChat: (text) => request("/api/god/chat", { text }),
     rivalSettings: (settings) => request("/api/god/settings", settings),
     sim: (settings) => request("/api/sim", settings),

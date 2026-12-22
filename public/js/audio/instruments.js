@@ -241,6 +241,9 @@ export function createInstruments(context) {
     },
     sweep: (up) => burst({ filters: [["bandpass", up ? 260 : 2200, 0.9]], sweep: up ? 2600 : 240, peak: 0.12, attack: 0.35, decay: 1, space: 0.8, buffer: pink }),
     tap: () => tone({ type: "triangle", from: 520, to: 380, peak: 0.07, attack: 0.001, decay: 0.05 }),
+    shutter() {
+      for (const [from, delay] of [[1500, 0], [900, 0.07]]) tone({ type: "square", from, to: from / 3, peak: 0.045, attack: 0.001, decay: 0.03, at: context.currentTime + delay });
+    },
     voice() {
       for (let i = 0; i < 3; i++) tone({ type: "triangle", from: 200 + Math.random() * 90, to: 170 + Math.random() * 90, peak: 0.06, attack: 0.02, decay: 0.09, at: context.currentTime + i * 0.11, space: 0.2 });
     },

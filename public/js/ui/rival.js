@@ -32,7 +32,7 @@ export function createRival({ state, net, actions, describe, onclose }) {
     if (!rival) return;
     const silent = rival.enabled === false;
     idol.classList.toggle("silent", silent);
-    fill(idol, h("div.frame", {}, h("div", {}, icon("rival", { size: 56 }))), h("div", {}, h("h3", {}, rival.name || t("rival.title")), h("p.muted", {}, t(silent ? "rival.silent" : "rival.awake")), rival.modelName && h("p.muted", {}, rival.modelName)));
+    fill(idol, h("div.frame", {}, h("div", {}, icon("rival", { size: 56 }))), h("div", {}, h("h3", {}, rival.name || t("rival.title")), h("p.muted", {}, t(silent ? "rival.silent" : "rival.awake")), rival.modelName && h("p.muted", {}, rival.modelName), rival.plot && !silent && h("p", {}, rival.plot.title), rival.plot && !silent && h("p.muted", {}, rival.plot.hint)));
     const max = rival.maxMana ?? rival.manaMax ?? 100;
     mana.set((rival.mana ?? 0) / max);
     faith.set(rival.faith > 1 ? rival.faith / 100 : rival.faith);

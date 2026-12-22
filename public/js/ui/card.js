@@ -4,6 +4,7 @@ import { mindName } from "./describe.js";
 import { fill, h, setText } from "./dom.js";
 import { icon } from "./icons.js";
 import { portrait } from "./portrait.js";
+import { troubleOf } from "./trouble.js";
 import { closeButton, face, meter, tabs, votive } from "./widgets.js";
 
 const DETAIL_MS = 4000;
@@ -12,6 +13,12 @@ function bondWord(relation) {
   if (relation.bond && has(`bond.${relation.bond}`)) return t(`bond.${relation.bond}`);
   const a = relation.affinity ?? 0;
   return t(a > 0.75 ? "bond.love" : a > 0.4 ? "bond.friend" : a > 0.12 ? "bond.warm" : a > -0.15 ? "bond.neutral" : a > -0.5 ? "bond.cold" : "bond.rival");
+}
+
+function ageOf(c) {
+  if (c.baby) return t("card.baby");
+  if (!Number.isFinite(c.age)) return "";
+  return t(c.age === 1 ? "card.age.one" : "card.age", { n: Math.floor(c.age) });
 }
 
 export function createVillagerCard({ id, state, net, actions, describe }) {
@@ -37,6 +44,7 @@ export function createVillagerCard({ id, state, net, actions, describe }) {
   const faith = meter(t("card.faith"), "#b4801f");
   const fear = meter(t("card.fear"), "#5b3a78");
   const rites = h("div.rites");
+  const plea = h("div.plea-row", { role: "status", hidden: true });
   const tray = h("div");
   const pane = h("div.pane", { role: "tabpanel" });
   const tabBar = tabs(["soul", "bonds", "memory", "mind"].map((k) => [k, t(`card.tab.${k}`)]), tab, (next) => {
@@ -45,7 +53,7 @@ export function createVillagerCard({ id, state, net, actions, describe }) {
     load();
   });
   const body = h("div.body.gesso.scroll");
-  const node = h("aside.card.leaf", { "aria-label": first.name },
+  const node = h("aside.card.leaf.person", { "aria-label": first.name },
     h("header", {}, picture, h("div.who", {}, nameLine, aboutLine, homeLine, moodLine), closeButton(() => state.select(null))), body);
 
   function layout() {
@@ -55,12 +63,12 @@ export function createVillagerCard({ id, state, net, actions, describe }) {
       return;
     }
     fill(body,
-      h("div.now", {}, taskIcon, taskLine, whyLine, h("div.progress", {}, progress)), musing,
+      h("div.now", {}, taskIcon, taskLine, whyLine, h("div.progress", {}, progress)), musing, plea,
       h("div.votives", {}, candles.map(([, c]) => c)),
       h("div.trio", {}, health, faith, fear), rites, tray, tabBar, pane);
-    const rite = (name, onclick, { tone = "", glyph = name } = {}) => h(`button.rite${tone}`, { type: "button", dataset: { rite: name }, onclick }, icon(glyph), t(`do.${name}`));
+    const rite = (name, onclick, { tone = "", glyph = name } = {}) => h(`button.rite${tone}`, { type: "button", dataset: { rite: name }, onclick }, icon(glyph, { size: 20 }), h("span", {}, t(`do.${name}`)));
     fill(rites,
-      h("button.btn.gold", { type: "button", onclick: () => actions.talk(id) }, icon("talk"), t("do.talk")),
+      h("button.btn.gold", { type: "button", dataset: { act: "talk" }, onclick: () => actions.talk(id) }, icon("talk"), t("do.talk")),
       h("button.btn.wide", { type: "button", onclick: () => actions.watch("eyes", id) }, icon("eyes"), t("do.eyes")),
       rite("follow", () => actions.watch("follow", id)),
       rite("whisper", () => toggle("whisper")),
@@ -103,10 +111,27 @@ export function createVillagerCard({ id, state, net, actions, describe }) {
     }
     setText(nameLine, c.name);
     const trade = state.society.trades.find((entry) => entry.id === c.tradeId)?.name;
-    setText(aboutLine, [t("card.age", { n: c.age }), capitalize(c.trait)].filter(Boolean).join(". "));
-    setText(homeLine, trade || (c.homeId ? "" : t("card.homeless")));
+    setText(aboutLine, [ageOf(c), capitalize(c.trait)].filter(Boolean).join(". "));
+    setText(homeLine, [trade, c.homeId || c.alive === false ? "" : t("card.homeless")].filter(Boolean).join(". "));
     homeLine.hidden = !homeLine.textContent;
     setText(moodLine, c.alive === false ? t("card.dead") : c.react && c.react !== "ignore" ? t(`react.${c.react}`) : describe.mood(c.mood));
+  }
+
+  let shownPlea = "";
+  function renderPlea() {
+    const trouble = troubleOf(citizen());
+    const key = trouble?.id ?? "";
+    if (key === shownPlea) return;
+    shownPlea = key;
+    plea.hidden = !trouble;
+    plea.classList.toggle("urgent", trouble?.urgency === 3);
+    if (!trouble) return;
+    const { remedy } = trouble;
+    fill(plea, icon(trouble.icon, { size: 22 }), h("span", {}, trouble.text), remedy && h("button.btn.small", { type: "button", onclick: () => {
+      if (remedy.talk) return actions.talk(id);
+      const { label, ...power } = remedy;
+      actions.power({ ...power, citizen: id }, { done: t("do.relieved", { name: citizen().name }) });
+    } }, remedy.label));
   }
 
   let shownAction = "";
@@ -126,6 +151,7 @@ export function createVillagerCard({ id, state, net, actions, describe }) {
     progress.style.transform = `scaleX(${Math.max(0, Math.min(1, c.progress ?? c.task?.progress ?? 0))})`;
     progress.parentNode.style.visibility = (c.progress ?? c.task?.progress) > 0 ? "" : "hidden";
     for (const [need, candle] of candles) candle.set(c.needs?.[need]);
+    renderPlea();
     health.set(c.health);
     faith.set(c.belief?.faith);
     fear.set(c.belief?.fear);
@@ -137,9 +163,12 @@ export function createVillagerCard({ id, state, net, actions, describe }) {
       const load = Object.entries(c.inventory ?? {}).filter(([, n]) => n > 0);
       const seen = c.belief?.seen ?? 0;
       fill(pane,
-        c.goal && h("div", {}, h("p.label", {}, t("card.goal")), h("p", {}, capitalize(c.goal))),
+        goalRow(c),
+        detail?.plea && h("div", {}, h("p.label", {}, t("card.plea")), h("p.quote", {}, detail.plea)),
+        heartRow(),
+        kinRow(c),
         h("div", {}, h("p.label", {}, t("card.faith")), seen > 0 && c.belief?.opinion ? h("p.quote", {}, c.belief.opinion) : null, h("p.muted", {}, seen > 1 ? t("card.seen", { n: seen }) : seen === 1 ? t("card.seenOnce") : t("card.neverSeen"))),
-        c.bio && h("p", {}, c.bio),
+        c.bio && h("div", {}, h("p.label", {}, t("card.story")), h("p", {}, c.bio)),
         load.length > 0 && h("div", {}, h("p.label", {}, t("card.carries")), h("ul.satchel", {}, load.map(([item, n]) => h("li", {}, icon(item, { size: 19 }), `${formatNumber(n, 1)} ${tEnum("item", item)}`)))),
         h("div", {}, h("button.btn.small", { type: "button", onclick: () => actions.take("persona", { citizen: id }) }, icon("persona", { size: 18 }), t("card.changePersona")),
           " ", h("button.btn.small", { type: "button", onclick: () => actions.take("command", { citizen: id }) }, icon("command", { size: 18 }), t("do.command"))));
@@ -172,14 +201,39 @@ export function createVillagerCard({ id, state, net, actions, describe }) {
     }
   }
 
+  function goalRow(c) {
+    const { arc } = c;
+    const known = detail?.arc && arc && detail.arc.kind === arc.kind ? detail.arc : null;
+    const pace = arc?.progress > 0 ? meter(t("card.arc.pace"), "#b4801f") : null;
+    pace?.set(arc.progress);
+    const other = arc && state.citizens.get(arc.with);
+    return [
+      arc && h("div", {}, h("p.label", {}, t("card.arc")), h("p.aim", {}, capitalize(arc.goal)), pace, known?.next && h("p.muted", {}, known.next), other && h("div.faces", {}, face(other, () => actions.meet(other.id)))),
+      c.goal && c.goal !== arc?.goal && h("div", {}, h("p.label", {}, t("card.goal")), h(arc ? "p" : "p.aim", {}, capitalize(c.goal))),
+    ];
+  }
+
+  function heartRow() {
+    const feelings = (detail?.feelings ?? []).slice(0, 5);
+    return feelings.length > 0 && h("div", {}, h("p.label", {}, t("card.feelings")), h("ul.feelings", {}, feelings.map((f) => h("li", { class: f.amount < 0 ? "low" : "" }, f.text))));
+  }
+
+  function kinRow(c) {
+    const partner = state.citizens.get(c.partnerId);
+    const parents = (c.parents ?? []).map((p) => state.citizens.get(p)).filter(Boolean);
+    const children = [...state.citizens.values()].filter((other) => other.parents?.includes(id));
+    const kin = [[partner ? [partner] : [], c.married ? "card.spouse" : "card.partner"], [parents, "card.parents"], [children, "card.children"]].filter(([list]) => list.length);
+    return kin.length > 0 && h("div.kin", {}, kin.map(([list, label]) => h("div", {}, h("p.label", {}, t(label)), h("div.faces", {}, list.map((other) => face(other, () => actions.meet(other.id)))))));
+  }
+
   async function load() {
     try {
       detail = await net.citizen(id);
-      if (tab === "memory") renderPane();
+      if (["memory", "soul"].includes(tab) && !pane.contains(document.activeElement)) renderPane();
     } catch {}
   }
 
-  const timer = setInterval(() => tab === "memory" && load(), DETAIL_MS);
+  const timer = setInterval(() => ["memory", "soul"].includes(tab) && load(), DETAIL_MS);
   const offs = [
     state.on("tick", () => {
       if (!citizen()) return;

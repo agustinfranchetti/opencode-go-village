@@ -15,6 +15,7 @@
     "check": "node scripts/check.js",
     "test": "node --test \"test/**/*.test.js\"",
     "models:check": "node scripts/check-models.js",
+    "rehearse": "node scripts/rehearse.js",
     "db": "node scripts/db.js",
     "history": "node scripts/history.js"
   },

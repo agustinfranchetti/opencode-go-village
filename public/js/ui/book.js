@@ -3,17 +3,20 @@ import { fill, h } from "./dom.js";
 import { icon } from "./icons.js";
 import { FILTERS, mindName } from "./describe.js";
 import { portrait } from "./portrait.js";
+import { createSaga, SAGA_TYPES } from "./saga.js";
+import { troubleOf } from "./trouble.js";
 import { chipGroup, drawer, tabs } from "./widgets.js";
 
 const PAGE = 120;
+const STORY_PAGE = 500;
 
-export function createBook({ state, net, actions, describe, onclose, tab: opening = "feed" }) {
+export function createBook({ state, net, actions, describe, onclose, tab: opening = "story" }) {
   let tab = opening;
   let filter = "all";
   let older = [];
   let exhausted = false;
   const { node, page } = drawer({ title: t("book.title"), onclose });
-  const bar = tabs(["feed", "law", "trades", "people"].map((id) => [id, t(`book.tab.${id}`)]), tab, (id) => {
+  const bar = tabs(["story", "feed", "law", "trades", "people"].map((id) => [id, t(`book.tab.${id}`)]), tab, (id) => {
     tab = id;
     render();
   });
@@ -21,6 +24,61 @@ export function createBook({ state, net, actions, describe, onclose, tab: openin
   page.append(bar, content);
 
   const entry = (e) => h("li.entry", { class: describe.tone(e) }, icon(describe.icon(e)), h("div", {}, describe.parts(e)), h("time", {}, Number.isFinite(e.hour) ? formatClock(e.hour) : t("book.day", { day: e.day })));
+
+  let tale = [];
+  let taleDone = false;
+
+  async function gatherTale() {
+    try {
+      const { events } = await net.history({ types: storyTypes(), before: tale[0]?.rowId, limit: STORY_PAGE });
+      taleDone = events.length < STORY_PAGE;
+      tale = [...events.map((e) => ({ ...e.data, rowId: e.id })), ...tale];
+    } catch {
+      taleDone = true;
+    }
+  }
+
+  const storyTypes = () => [...new Set([...SAGA_TYPES, ...state.feed.filter((e) => typeof e.text === "string" && !["say", "playerSay", "thought", "goal"].includes(e.type)).map((e) => e.type)])];
+
+  const saga = createSaga({ person: describe.person, linked: describe.linked, nameOf: (id) => (id ? state.nameOf(id) : null), rivalName: () => state.rival?.name ?? t("rival.title"), living: () => state.living().length });
+
+  function chapters() {
+    const known = new Set(tale.map((e) => `${e.type}${e.t}${e.from ?? e.id ?? ""}`));
+    const events = [...tale, ...state.feed.filter((e) => !known.has(`${e.type}${e.t}${e.from ?? e.id ?? ""}`))].sort((a, b) => a.t - b.t);
+    const complete = taleDone ? 1 : (tale[0]?.day ?? state.day) + 1;
+    return saga.chapters(events, { today: state.day, from: Math.min(complete, state.day) });
+  }
+
+  function renderStory() {
+    const holder = h("div.tale");
+    const button = h("button.btn.small", { type: "button", onclick: async () => {
+      button.disabled = true;
+      await gatherTale();
+      button.disabled = false;
+      draw();
+    } }, t("book.older"));
+    const copy = h("button.btn.small", { type: "button", onclick: async () => {
+      const text = [...holder.querySelectorAll("article")].reverse().map((a) => [...a.children].map((n) => n.textContent).join("\n")).join("\n\n");
+      const ok = await navigator.clipboard.writeText(text).then(() => true, () => false);
+      actions.toast(t(ok ? "saga.copied" : "app.failed"), { bad: !ok });
+    } }, t("saga.copy"));
+    const foot = h("div.tale-foot");
+    let drawn = "";
+    function draw() {
+      if (tab !== "story") return;
+      const all = chapters();
+      const key = JSON.stringify(all, (_, v) => (v instanceof Node ? v.textContent : v));
+      if (key === drawn) return;
+      drawn = key;
+      fill(holder, all.map((c) => h("article", { class: c.today ? "today" : "" }, h("p.when", {}, t(c.today ? "saga.today" : "book.day", { day: c.day })), h("h3", {}, c.title), c.paragraphs.map((words) => h("p", {}, words)))));
+      fill(foot, !taleDone && button, copy);
+    }
+    fill(content, holder, foot);
+    content.live = () => holder.contains(document.activeElement) || draw();
+    fill(holder, h("p.muted", {}, t("saga.opening")));
+    if (tale.length) draw();
+    else gatherTale().then(draw);
+  }
 
   function feedList() {
     const live = state.feed;
@@ -104,20 +162,20 @@ export function createBook({ state, net, actions, describe, onclose, tab: openin
   }
 
   function renderPeople() {
-    const row = (c) => h("button", { type: "button", onclick: () => actions.meet(c.id) }, portrait(c, { size: 44 }), h("span", {}, h("strong", {}, c.name), h("small", {}, c.alive === false ? t("card.dead") : describe.taskLabel(c))), h("small", {}, mindName(c.modelId, c.modelName)));
+    const row = (c) => h("button", { type: "button", onclick: () => actions.meet(c.id) }, portrait(c, { size: 44 }), h("span", {}, h("strong", {}, c.name), h("small", { class: c.alive !== false && troubleOf(c) ? "ail" : "" }, c.alive === false ? t("card.dead") : troubleOf(c)?.text ?? describe.taskLabel(c))), h("small", {}, mindName(c.modelId, c.modelName)));
     const dead = state.dead();
     fill(content, h("div.census", {}, state.living().map(row)), dead.length > 0 && [h("h3", {}, t("book.dead")), h("div.census", {}, dead.map(row))]);
   }
 
   function render() {
     content.live = null;
-    ({ feed: renderFeed, law: renderLaw, trades: renderTrades, people: renderPeople })[tab]();
+    ({ story: renderStory, feed: renderFeed, law: renderLaw, trades: renderTrades, people: renderPeople })[tab]();
     page.scrollTop = 0;
   }
 
   let peopleClock = 0;
   const offs = [
-    state.on("feed", () => tab === "feed" && content.live?.()),
+    state.on("feed", (e) => (tab === "feed" || (tab === "story" && SAGA_TYPES.includes(e.type))) && content.live?.()),
     state.on("patch", (data) => {
       if (content.contains(document.activeElement) && document.activeElement !== document.body) return;
       if (data.society && tab === "law") renderLaw();

@@ -42,6 +42,14 @@ function textForm(ctx, { key = "text", label, maxlength = 300, extra }) {
   }, input, extra, h("button.btn.gold", { type: "submit" }, t("tool.apply")));
 }
 
+const REACH = 1.7;
+
+export function nearestPerson(state, { x, y }) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const near = state.living().filter((c) => !c.inside).map((c) => [c.id, Math.hypot(c.x - x, c.y - y)]).sort((a, b) => a[1] - b[1])[0];
+  return near?.[1] <= REACH ? near[0] : null;
+}
+
 const personPicked = (ctx, pick) => {
   if (!pick.citizen) return ctx.say(t("tool.wrong"), false);
   return ctx.apply({ citizen: pick.citizen });
@@ -51,6 +59,7 @@ export const tilePicked = (ctx, pick) => ctx.apply({ x: pick.x, y: pick.y });
 
 function withPerson(render) {
   return {
+    people: true,
     prompt: (ctx) => (ctx.params.citizen ? null : t("tool.pickPerson")),
     start: (ctx) => ({ citizen: ctx.selected() }),
     pick(ctx, pick) {
@@ -133,6 +142,7 @@ export const TOOLS = {
     ],
   },
   finish_building: {
+    live: true,
     prompt: () => t("tool.pickSite"),
     pick(ctx, pick) {
       const building = ctx.state.buildings.get(pick.building);
@@ -152,7 +162,7 @@ export const TOOLS = {
     },
   },
   lightning: { prompt: () => t("tool.active"), tool: () => ({ kind: "brush", radius: 1.6, color: "#a9c8ff" }), pick: tilePicked },
-  meteor: { prompt: () => t("tool.active"), tool: () => ({ kind: "brush", radius: 3, color: "#ff7a3c" }), pick: tilePicked },
+  meteor: { once: true, prompt: () => t("tool.active"), tool: () => ({ kind: "brush", radius: 3, color: "#ff7a3c" }), pick: tilePicked },
 
   weather: {
     params: { hours: 6 },
@@ -181,28 +191,30 @@ export const TOOLS = {
     ],
   },
   give: {
-    params: { item: "meal", amount: 2 }, prompt: () => t("tool.pickPerson"), pick: personPicked,
+    people: true, params: { item: "meal", amount: 2 }, prompt: () => t("tool.pickPerson"), pick: personPicked,
     controls: (ctx) => [chips(ctx, "item", ITEM_IDS, "item", { icons: true }), h("div.row", {}, amount(ctx, "amount", { min: 1, max: 8, label: t("tool.amount") }), everyone(ctx))],
   },
   need: {
-    params: { need: "all", amount: 1 }, prompt: () => t("tool.pickPerson"), pick: personPicked,
+    people: true, params: { need: "all", amount: 1 }, prompt: () => t("tool.pickPerson"), pick: personPicked,
     controls: (ctx) => h("div.row", {}, chips(ctx, "need", ["all", ...NEEDS], "need"), everyone(ctx)),
   },
-  heal: { prompt: () => t("tool.pickPerson"), pick: personPicked, controls: (ctx) => h("div.chips", {}, everyone(ctx)) },
+  heal: { people: true, prompt: () => t("tool.pickPerson"), pick: personPicked, controls: (ctx) => h("div.chips", {}, everyone(ctx)) },
   revive: {
+    live: true,
     controls(ctx) {
       const dead = ctx.state.dead();
       return dead.length ? h("div.faces.scroll", {}, dead.map((c) => face(c, () => ctx.apply({ citizen: c.id })))) : h("p", {}, t("tool.nobodyDead"));
     },
     pick: (ctx, pick) => (pick.citizen && ctx.state.citizens.get(pick.citizen)?.alive === false ? ctx.apply({ citizen: pick.citizen }) : undefined),
   },
-  kill: { prompt: () => t("tool.pickPerson"), pick: personPicked },
+  kill: { people: true, prompt: () => t("tool.pickPerson"), pick: personPicked },
 
   move: { prompt: () => t("tool.drag"), tool: () => ({ kind: "grab" }), drop: (ctx, { citizen, x, y }) => ctx.apply({ citizen, x, y }) },
   whisper: withPerson((ctx, citizen) => textForm(ctx, { label: t("do.whisperPlaceholder", { name: citizen.name }) })),
   command: withPerson(commandControls),
   persona: withPerson(personaControls),
   bond: {
+    people: true,
     params: { amount: 0.6 },
     start: (ctx) => ({ a: ctx.selected(), b: null }),
     prompt: (ctx) => (!ctx.params.a ? t("tool.pickPerson") : !ctx.params.b ? t("tool.pickSecond") : null),
@@ -232,6 +244,7 @@ export const TOOLS = {
     },
   },
   repeal: {
+    live: true,
     controls: (ctx) => (ctx.state.society.laws.length
       ? h("div.chips.scroll", {}, ctx.state.society.laws.map((law) => h("button.chip", { type: "button", onclick: () => ctx.apply({ law: law.id }) }, law.text)))
       : h("p", {}, t("tool.noLaws"))),

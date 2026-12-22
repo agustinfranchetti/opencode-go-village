@@ -45,7 +45,7 @@ export function createTopbar({ state, actions }) {
   const people = h("button.tally.wide", { type: "button", onclick: () => actions.openBook("people") }, icon("people", { size: 20 }), h("span"));
   const goods = ["wood", "stone"].map((id) => {
     const count = h("span");
-    return { id, count, node: h("button.tally.wide", { type: "button", "aria-label": tEnum("item", id), onclick: toggleLarder }, icon(id, { size: 20 }), count) };
+    return { id, count, node: h("button.tally.wide.goods", { type: "button", "aria-label": tEnum("item", id), onclick: toggleLarder }, icon(id, { size: 20 }), count) };
   });
   const foodCount = h("span");
   const food = h("button.tally", { type: "button", "aria-expanded": "false", onclick: toggleLarder }, icon("food", { size: 20 }), foodCount);

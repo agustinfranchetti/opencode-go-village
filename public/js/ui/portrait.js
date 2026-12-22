@@ -132,5 +132,11 @@ export function portrait(citizen, { size = 72, mood = citizen.mood ?? 0.6, aslee
 
   if (front) node.append(s("path", { d: front, fill: look.hair }), s("path", { d: front, fill: "none", stroke: shade(look.hair, 0.3), "stroke-width": 0.8, opacity: 0.5 }));
   if (look.outfit === "cloak") node.append(s("path", { d: "M25 78c-4-34 6-60 25-62 19 2 29 28 25 62-3-3-6-5-9-6 6-22 0-46-16-46S28 50 34 72c-3 1-6 3-9 6z", fill: shade(look.cloth, -0.35) }));
+  const small = { child: 0.74, youth: 0.9 }[citizen.stage];
+  if (small) {
+    const figure = s("g", { transform: `translate(${50 - 50 * small} ${112 - 112 * small}) scale(${small})` });
+    figure.append(...[...node.children].slice(2));
+    node.append(figure);
+  }
   return node;
 }

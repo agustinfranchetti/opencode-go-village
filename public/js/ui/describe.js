@@ -1,13 +1,16 @@
-import { capitalize, formatClock, has, t, tEnum, tParts } from "../i18n.js";
+import { and, capitalize, DICTIONARIES, formatClock, getLanguage, has, t, tEnum, tParts } from "../i18n.js";
 import { h } from "./dom.js";
 
 export const mindName = (modelId, name) => (String(modelId).startsWith("mock:") ? t("minds.local") : name || modelId || "?");
 
 const HARMFUL = new Set(["lightning", "meteor", "kill", "destroy"]);
+const ERRANDS = new Set(["give", "need", "heal", "stock", "plant", "whisper", "finish_building", "command", "move", "persona", "bond"]);
+export const isErrand = (e) => e.type === "power" && e.by !== "player" && ERRANDS.has(e.power);
 
 export const FILTERS = {
   all: null,
   voices: ["say", "playerSay", "thought", "prayer", "rival"],
+  life: ["tale", "arrived", "died", "revived", "bond"],
   works: ["site", "built", "destroyed", "trade", "gift"],
   law: ["proposal", "law", "rejected", "repealed"],
   divine: ["power", "prayer", "rival", "sighting", "avatar", "revived"],
@@ -17,15 +20,31 @@ export const FEED_TYPES = new Set([
   "say", "playerSay", "thought", "goal", "site", "built", "destroyed", "trade", "proposal", "law", "rejected", "repealed", "prayer", "power",
   "rival", "attack", "killed", "died", "revived", "arrived", "bond", "weather", "season", "day", "gift", "mind", "avatar", "sighting",
 ]);
-const TICKER_TYPES = new Set([
-  "built", "destroyed", "trade", "proposal", "law", "repealed", "prayer", "rival", "attack", "died", "revived", "arrived", "bond", "season",
-]);
+const UNSAID = new Set(["task", "taskDone", "react", "vote", "ate", "gathered", "avatarAct", "thunder"]);
 
 const ICONS = {
   say: "talk", playerSay: "talk", thought: "whisper", goal: "next", site: "build", built: "build", destroyed: "destroy", trade: "gear", proposal: "word", law: "law", rejected: "repeal",
   repealed: "repeal", prayer: "kneel", power: "bless", rival: "rival", attack: "wrath", killed: "wrath", died: "kill", revived: "revive", arrived: "people", bond: "bond", weather: "weather",
   season: "season", day: "sun", gift: "give", mind: "minds", avatar: "descend", sighting: "eyes",
 };
+
+const TALE_ICONS = {
+  fire: "flame", fireSpread: "flame", fireOut: "flame", fireLost: "flame", stormComing: "weather", stormDamage: "weather", hail: "weather", snowRoof: "weather", bolt: "lightning", fever: "fever", feverSpread: "fever",
+  recovered: "heal", feverOver: "heal", accident: "heal", wolvesNear: "wrath", bearNear: "wrath", blight: "meal", rats: "meal", theft: "meal", hungry: "meal", lean: "meal", noWood: "wood", thaw: "sun", shoal: "meal", herd: "eyes",
+  bounty: "meal", quarrel: "wrath", envy: "eyes", jealousy: "bond", reconciled: "bond", wedding: "bond", parted: "bond", expecting: "cradle", birth: "cradle", foundling: "cradle", steps: "cradle", grown: "people", orphan: "cradle",
+  frail: "moon", fading: "moon", meteor: "meteor", giant: "eyes", glow: "bless", funeral: "kill", stranger: "people", arcDone: "check", arcLost: "next", answered: "kneel", unanswered: "kneel", causeway: "build", storyNight: "book",
+};
+
+export const taleText = (e) => e.texts?.[getLanguage()] ?? e.text ?? "";
+
+export function thing(kind, name) {
+  const generic = has(`saga.the.${kind}`) ? t(`saga.the.${kind}`) : tEnum("building", kind, name).toLowerCase();
+  const plain = name?.toLowerCase();
+  if (!name || Object.values(DICTIONARIES).some((words) => [words[`building.${kind}`], words[`saga.the.${kind}`]].some((word) => word?.toLowerCase() === plain))) return generic;
+  if (/^(el|la|los|las|the)\s/i.test(name)) return name[0].toLowerCase() + name.slice(1);
+  const bare = tEnum("building", kind, "").toLowerCase();
+  return bare && plain.startsWith(bare) ? `${generic}${name.slice(bare.length)}` : `${generic} ${name}`;
+}
 
 export function createDescriber({ state, onPerson }) {
   const person = (id, fallback) => {
@@ -42,7 +61,7 @@ export function createDescriber({ state, onPerson }) {
     const list = ids.map((id) => state.nameOf(id)).filter(Boolean);
     if (list.length > 4 && list.length >= state.living().length - 1) return t("deed.everyone");
     if (list.length > 3) return `${list.slice(0, 3).join(", ")} ${t("deed.and")} ${t("deed.more", { n: list.length - 3 })}`;
-    return list.length > 1 ? `${list.slice(0, -1).join(", ")} ${t("deed.and")} ${list.at(-1)}` : list[0] ?? "";
+    return list.length > 1 ? `${list.slice(0, -1).join(", ")} ${and(list.at(-1))} ${list.at(-1)}` : list[0] ?? "";
   };
   const targetNames = (params, affected) => names(affected) || state.nameOf(params?.citizen) || (params?.citizen === "all" ? t("deed.everyone") : params?.names?.join(", ") || t("ev.someone"));
 
@@ -59,10 +78,10 @@ export function createDescriber({ state, onPerson }) {
       case "spawn_animal": return t("deed.spawn_animal", { count: params.count, what: tEnum("animal", params.count === 1 ? params.species : `${params.species}.many`).toLowerCase() });
       case "plant": return t("deed.plant", { count: params.count, what: tEnum("node", params.count === 1 ? params.node : `${params.node}.many`).toLowerCase() });
       case "terraform": return t(`deed.terraform.${params.mode}`) + aftermath(result);
-      case "build": return t(result.relocated ? "deed.build.moved" : "deed.build", { what: buildingName(params.kind, params.name) });
-      case "finish_building": return t("deed.finish_building", { what: params.kind ? buildingName(params.kind, params.name) : `${params.count ?? ""}` });
+      case "build": return t(result.relocated ? "deed.build.moved" : "deed.build", { what: thing(params.kind, params.name) });
+      case "finish_building": return t("deed.finish_building", { what: params.kind ? thing(params.kind, params.name) : `${params.count ?? ""}` });
       case "destroy": {
-        const what = params.kind ? buildingName(params.kind, params.name) : has(`node.${params.target}`) ? t(`node.${params.target}`) : has(`animal.${params.target}`) ? animal(params.target) : t("deed.destroy.some");
+        const what = params.kind ? thing(params.kind, params.name) : has(`node.${params.target}`) ? t(`node.${params.target}`) : has(`animal.${params.target}`) ? animal(params.target) : t("deed.destroy.some");
         return t("deed.destroy", { what });
       }
       case "lightning": return (result.hitCitizens?.length ? t("deed.lightning.hit", { names: names(result.hitCitizens) }) : t("deed.lightning")) + aftermath(result);
@@ -87,6 +106,16 @@ export function createDescriber({ state, onPerson }) {
     return has(key) ? t(key) : t("fail.other");
   }
 
+  function linked(text) {
+    const people = [...state.citizens.values()].filter((c) => text.includes(c.name)).sort((a, b) => b.name.length - a.name.length);
+    if (!people.length) return [text];
+    const pattern = new RegExp(`(?<!\\p{L})(${people.map((c) => c.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?!\\p{L})`, "u");
+    return text.split(pattern).filter(Boolean).map((piece) => {
+      const c = people.find((other) => other.name === piece);
+      return c ? person(c.id) : piece;
+    });
+  }
+
   function parts(e) {
     const from = () => person(e.from, e.fromName);
     const to = () => person(e.to, e.toName);
@@ -97,8 +126,8 @@ export function createDescriber({ state, onPerson }) {
         return e.to ? tParts("ev.say", { from: from(), to: to(), text: e.text }) : tParts("ev.sayAloud", { from: from(), text: e.text });
       case "playerSay": return tParts("ev.playerSay", { to: to(), text: e.text });
       case "thought": case "goal": case "prayer": return tParts(`ev.${e.type}`, { from: from(), text: e.text });
-      case "site": return tParts("ev.site", { by: by(), name: buildingName(e.kind, e.name) });
-      case "built": case "destroyed": return tParts(`ev.${e.type}`, { name: buildingName(e.kind, e.name) });
+      case "site": return tParts("ev.site", { by: by(), name: thing(e.kind, e.name) });
+      case "built": case "destroyed": return tParts(`ev.${e.type}`, { name: capitalize(thing(e.kind, e.name)) });
       case "trade": return tParts(e.founded ? "ev.founded" : "ev.trade", { from: from(), name: e.name });
       case "proposal": return tParts("ev.proposal", { by: by(), text: e.text });
       case "law": case "rejected": case "repealed": return tParts(`ev.${e.type}`, { text: e.text });
@@ -118,22 +147,25 @@ export function createDescriber({ state, onPerson }) {
       case "gift": return tParts("ev.gift", { from: from(), to: to(), amount: Math.round(e.amount * 10) / 10, item: item(e.item) });
       case "mind": return tParts(/^(ok|up|recovered)$/.test(e.state) ? "ev.mindUp" : "ev.mindDown", { model: e.modelName || e.name || String(e.modelId).split(":").pop() });
       case "avatar": return [t(e.state === "leave" ? "ev.avatarLeave" : "ev.avatarEnter")];
-      default: return [e.type];
+      case "tale": return linked(taleText(e));
+      default: return e.text ? (e.fromName && !e.text.includes(e.fromName) ? [from(), `: ${e.text}`] : linked(e.text)) : [];
     }
   }
 
+  const isKnown = (e) => FEED_TYPES.has(e.type) || (!UNSAID.has(e.type) && Boolean(e.text));
+
   return {
-    parts, deed, failure, names, buildingName,
-    icon: (e) => (e.type === "power" && HARMFUL.has(e.power) ? "wrath" : ICONS[e.type] ?? "light"),
+    parts, person, linked, deed, failure, names, buildingName,
+    icon: (e) => (e.type === "tale" ? TALE_ICONS[e.kind] ?? "book" : e.type === "power" && HARMFUL.has(e.power) ? "wrath" : ICONS[e.type] ?? "light"),
     tone(e) {
+      if (e.type === "tale") return e.tone;
       if (["died", "attack", "destroyed"].includes(e.type) || (e.type === "power" && HARMFUL.has(e.power))) return "blood";
       if (["power", "prayer", "revived", "sighting", "avatar"].includes(e.type)) return "gold";
       if (e.type === "rival") return "rival";
       if (["law", "proposal", "repealed", "rejected"].includes(e.type)) return "lapis";
       return "plain";
     },
-    inFeed: (e) => FEED_TYPES.has(e.type) && !(e.type === "sighting" && e.first === false) && !(e.type === "power" && !e.ok),
-    inTicker: (e) => TICKER_TYPES.has(e.type) && !(e.type === "trade" && !e.founded),
+    inFeed: (e) => isKnown(e) && !(e.type === "sighting" && e.first === false) && !(e.type === "power" && !e.ok) && !isErrand(e),
     taskLabel(citizen) {
       if (citizen.alive === false) return t("action.dead");
       const label = citizen.task?.label;

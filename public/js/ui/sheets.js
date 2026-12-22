@@ -1,5 +1,5 @@
 import { getLanguage, LANGUAGES, t } from "../i18n.js";
-import { h, isTouch, trapFocus } from "./dom.js";
+import { h, trapFocus } from "./dom.js";
 import { icon } from "./icons.js";
 import { chipGroup, closeButton, slider, switchRow } from "./widgets.js";
 
@@ -19,11 +19,11 @@ export function createHelp({ onclose }) {
       row(t("help.drag"), t("key.drag"), "WASD"), row(t("help.rotate"), t("key.right"), "Q", "E"), row(t("help.zoom"), t("key.wheel")), row(t("help.click"), t("key.click")),
       row(t("help.will"), "/"), row(t("help.powers"), "1", "…", "6"), row(t("help.pause"), t("key.space")), row(t("help.speed"), ",", "."),
       row(t("help.talk"), "T"), row(t("help.follow"), "G"), row(t("help.eyes"), "V"), row(t("help.descend"), "B"),
-      row(t("help.chronicle"), "C"), row(t("help.rival"), "O"), row(t("help.minds"), "M"), row(t("help.mute"), "N"), row(t("help.back"), t("key.esc")), row(t("help.help"), "?")),
+      row(t("help.chronicle"), "C"), row(t("help.rival"), "O"), row(t("help.minds"), "M"), row(t("help.needy"), "L"), row(t("help.photo"), "H"), row(t("help.cinema"), "K"), row(t("help.mute"), "N"), row(t("help.back"), t("key.esc")), row(t("help.help"), "?")),
     h("h3", {}, t("help.ground")),
     h("ul.keys", {},
       row(t("help.walk"), "W", "A", "S", "D"), row(t("help.run"), "Shift"), row(t("help.look"), t("key.mouse")), row(t("help.first"), t("key.wheel")),
-      row(t("help.interact"), "E"), row(t("help.acts"), "Q"), row(t("help.act"), "1", "…", "9"), row(t("help.back"), t("key.esc"))));
+      row(t("help.interact"), "E"), row(t("help.acts"), "Q"), row(t("help.act"), "1", "…", "9"), row(t("help.photo"), "H"), row(t("help.back"), t("key.esc"))));
 }
 
 export function createSettings({ state, prefs, audio, actions, onclose }) {
@@ -73,17 +73,20 @@ export function createTitle({ prefs, actions, onenter }) {
   nimbus.width = nimbus.height = 460;
   paintNimbus(nimbus);
   const status = h("p.status", { role: "status" }, t("app.connecting"));
+  const recap = h("p.recap", { hidden: true });
   const enter = h("button.btn.gold", { type: "button", hidden: true, onclick: () => onenter() }, t(prefs.get("met") ? "title.resume" : "title.enter"));
-  const node = h("section.title.solid", {}, h("div.inner", {}, nimbus, h("h1", {}, "Agent Village"), h("p", {}, t("title.tagline")), status, enter,
+  const node = h("section.title.solid", {}, h("div.inner", {}, nimbus, h("h1", {}, "Agent Village"), h("p", {}, t("title.tagline")), status, recap, enter,
     h("div.tongues", {}, chipGroup(LANGUAGES.map(([id, text]) => ({ id, text })), getLanguage(), (id) => actions.speak(id)))));
   return {
     node,
     say(text) {
       status.textContent = text;
     },
-    ready(text) {
+    ready(text, latest) {
       node.classList.remove("solid");
       status.textContent = text;
+      recap.textContent = latest ?? "";
+      recap.hidden = !latest;
       if (enter.hidden) {
         enter.hidden = false;
         enter.focus({ preventScroll: true });
@@ -167,52 +170,4 @@ function paintNimbus(canvas) {
   g.fill();
   g.fillStyle = "#ffe08a";
   g.fillRect(-2.4, 3, 4.8, 7);
-}
-
-export function createCoach({ state, onend, onstep }) {
-  const steps = [
-    { icon: "eyes", key: "look", text: isTouch() ? "intro.look.touch" : "intro.look.mouse" },
-    { icon: "people", key: "meet", text: "intro.meet.text" },
-    { icon: "bless", key: "act", text: "intro.act.text" },
-  ];
-  let at = 0;
-  const node = h("section.coach.gesso", { role: "dialog", "aria-live": "polite" });
-  function render() {
-    const step = steps[at];
-    node.setAttribute("aria-label", t(`intro.${step.key}.title`));
-    node.replaceChildren(
-      h("div.top", {}, icon(step.icon), h("h2", {}, t(`intro.${step.key}.title`))), h("p", {}, t(step.text)),
-      h("div.ops", {}, h("span.pips", { role: "img", "aria-label": t("intro.step", { n: at + 1 }) }, steps.map((_, i) => h("i", { class: i <= at ? "on" : "" }))),
-        at < 2 && h("button.btn.small", { type: "button", onclick: end }, t("intro.skip")), h("button.btn.gold.small", { type: "button", onclick: next }, t(at < 2 ? "intro.next" : "intro.done"))));
-    onstep?.(step.key);
-  }
-  function next() {
-    if (at === 2) return end();
-    at++;
-    render();
-  }
-  function end() {
-    off();
-    removeEventListener("wheel", moved, true);
-    removeEventListener("pointerup", moved, true);
-    clearTimeout(timer);
-    node.remove();
-    onend();
-  }
-  let timer = 0;
-  let travelled = 0;
-  function moved(event) {
-    if (at !== 0 || node.contains(event.target)) return;
-    travelled += event.type === "wheel" ? 1 : 3;
-    if (travelled < 4) return;
-    clearTimeout(timer);
-    timer = setTimeout(() => at === 0 && next(), 900);
-  }
-  addEventListener("wheel", moved, { capture: true, passive: true });
-  addEventListener("pointerup", moved, true);
-  const off = state.on("select", (selection) => {
-    if (at === 1 && selection?.kind === "citizen") setTimeout(() => at === 1 && next(), 1600);
-  });
-  render();
-  return { node, end };
 }

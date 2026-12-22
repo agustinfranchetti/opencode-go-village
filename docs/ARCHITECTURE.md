@@ -26,18 +26,23 @@ Tunable data lives in `src/shared/content.js`. The browser imports the same file
 
 ```
 src/shared/content.js rng.js
-src/sim/world/    World.js worldgen.js path.js sites.js
-src/sim/          Sim.js Citizen.js tasks.js instinct.js Construction.js Stock.js Avatar.js
-src/sim/society/  Society.js Climate.js Wildlife.js
-src/mind/         catalog.js wires.js Gateway.js Budget.js parse.js prompts.js Mind.js MockGateway.js personas.js
-src/divine/       powers.js interpret.js RivalGod.js
-src/server/       http.js ws.js protocol.js
+src/sim/world/    World.js worldgen.js path.js sites.js …
+src/sim/          Sim.js Citizen.js tasks.js instinct.js economy.js Construction.js Stock.js Avatar.js belief.js
+                  perception.js (context for minds) social.js playertalk.js replies.js (talk) deeds.js (chores, vows, funerals, panic)
+                  feelings.js chronicle.js lore.js (story texts) musing.js (idle thoughts) grammar.js phrases.js text.js
+src/sim/fate/     Fate.js arcs.js bonds.js family.js fever.js fire.js grief.js luck.js prayers.js sky.js
+src/sim/society/  Society.js Climate.js Wildlife.js laws.js
+src/mind/         catalog.js wires.js Gateway.js Budget.js parse.js prompts.js Mind.js personas.js
+                  offline mind: MockGateway.js folk.js folkLines.js folkTalk.js folkMemory.js
+src/divine/       powers.js interpret.js (readers in grammar.js wishes.js decrees.js idioms.js orders.js spelling.js) vigil.js
+                  RivalGod.js (policy.js pleas.js plots.js parley.js quips.js)
+src/server/       start.js host.js http.js ws.js protocol.js guard.js static.js repair.js village.js
 src/store/        Store.js
 src/config.js src/index.js scripts/
 public/index.html public/css/ public/js/main.js net.js i18n.js ui/
-public/js/render/ view.js terrain.js buildings.js nodes.js sky.js camera.js
-public/js/actors/ villagers.js animals.js avatar.js effects.js bubbles.js
-test/
+public/js/render/ view.js terrain.js water.js buildings.js nodes.js sky.js camera.js …
+public/js/actors/ villagers.js animals.js avatar.js effects.js bubbles.js …
+test/             fakes/ holds a fake provider and a stage that plays the whole game without a network
 ```
 
 ## World (`src/sim/world`)
@@ -109,6 +114,12 @@ Stock: `sim.stock.get(item) add(item,n) take(item,n)->n food()->total nutrition 
 
 Death: health falls only when food or energy sits at 0, from predators, or from gods. The dead stay in `sim.citizens` with `alive:false` and leave a grave; `revive` brings them back.
 
+## Fate (`src/sim/fate`)
+
+What makes days different: love, weddings, births, quarrels, personal arcs, fever, wounds, old age, fire, funerals, answered prayers and what falls from the sky. `sim.fate.update(dt)` runs them and `sim.fate.state` is saved. Each one tells its story with `tell(sim, kind, vars, fields)`, which emits `tale {kind, tone, text, texts:{es,en}}` and keeps the last 40 in `sim.chronicle`. The texts live in `TALES` in `lore.js`. The latest tales reach every prompt as `village.recent`, so models know what the village lived through.
+
+`feel(sim, citizen, key, …)` stores a feeling with a cause and an end; `heartOf` turns it into words for prompts, thoughts and the client. `citizen.illness.kind` is `fever`, `wound` or `age`. Children have `parents`, and `cradle` while they are babies.
+
 ## Society (`src/sim/society`)
 
 ```js
@@ -131,7 +142,7 @@ The mind decides who thinks next (someone was spoken to, a god whispered, a task
 ```json
 {"thought":"…","say":{"to":"v3","text":"…","tone":"warm"},"do":{"action":"build","kind":"house"},"goal":"…","feel":{"v3":0.1}}
 ```
-Every field is optional. `say` starts or continues a conversation. A slow, failing or over-budget model leaves the villager on instinct. Models that fail repeatedly are benched and the villager borrows another model until it recovers.
+Every field is optional. The scene includes feelings, family, arc, illness, what the villager has seen and why a request cannot be done (`scene.hindrance`). `say` starts or continues a conversation. A slow, failing or over-budget model leaves the villager on instinct. Models that fail repeatedly are benched and the villager borrows another model until it recovers. `status()` gives each paused provider and model a `trouble` kind that the client turns into advice. A scripted answer to the player while models are live carries `scripted: "budget"|"models"`.
 
 Sim hooks used by the mind: `sim.say(citizen, toId|null, text, tone)`, `sim.remember(citizen, text, weight)`, `startTask`, `sim.optionsFor(citizen) -> [{action, params, label, distance}]`, `sim.contextFor(citizen)`.
 
@@ -139,16 +150,21 @@ Sim hooks used by the mind: `sim.say(citizen, toId|null, text, tone)`, `sim.reme
 
 ```js
 applyPower(sim, {power, ...params}, {by:"player"|"rival"}) -> {ok, error, power, params, affected:[ids]}
-interpretWill(text, {sim, gateway, godModel, language, selection}) -> {actions:[{power,...}], note, source:"model"|"local"}
+interpretWill(text, {sim, gateway, godModel, language, selection}) -> {actions:[{power,...}], later:[{when, every, order}], note, source:"model"|"local"}
+createVigil({sim, read, saved}) -> { add, update(dt), clear, list, serialize, onDue(fn), stop }
 createRivalGod({sim, gateway, modelId, language}) -> { name, temper, mana, enabled, faith, log, update(dt), converse(text)->{reply, results}, setEnabled(b), setTemper("kind"|"trickster"|"cruel"), hearPrayer(p), snapshot, serialize, hydrate }
 ```
-`applyPower` validates and clamps everything and emits `power` with what really happened. `interpretWill` has a local Spanish and English parser that works with no model. The player is never refused, overridden or charged.
+`applyPower` validates and clamps everything and emits `power` with what really happened. `interpretWill` has a local Spanish and English parser that works with no model. The player is never refused, overridden or charged. An order it cannot do is answered with the closest one it can.
+
+Orders with a condition or a moment ("cuando sea de noche, que nieve") wait in the vigil, which the host checks on every step and keeps in the save.
+
+The rival's plans live in `plots.js`: each has steps minutes apart, a warning, a clue (`rival.plot.title` and `rival.plot.hint` in the snapshot), what foils it and often a price. Nothing advances while nobody is watching. A foiled plan makes the next one bigger, and every third foiled one earns a truce.
 
 ## Server protocol
 
 `POST` bodies and WebSocket messages are JSON. The server binds to `127.0.0.1` unless `HOST` is set and rejects cross-origin writes.
 
-HTTP: `GET /api/state`, `GET /api/citizen/:id`, `GET /api/status`, `POST /api/power {power,...}`, `POST /api/will {text, selection}`, `POST /api/god/chat {text}`, `POST /api/god/settings {enabled, temper}`, `POST /api/sim {paused, speed, language}`, `POST /api/reset {seed}`. Static: `/`, `/shared/*`, `/vendor/three/*`.
+HTTP: `GET /api/state`, `GET /api/citizen/:id`, `GET /api/status`, `GET /api/history`, `GET /api/health`, `POST /api/say {to, text}`, `POST /api/attend {to}` (the villager waits about nine seconds while the player types), `POST /api/power {power,...}`, `POST /api/will {text, selection}`, `POST /api/god/chat {text}`, `POST /api/god/settings {enabled, temper}`, `POST /api/sim {paused, speed, language}`, `POST /api/reset {seed}`. Static: `/`, `/shared/*`, `/vendor/three/*`.
 
 WebSocket server to client:
 - `{type:"init", data: snapshot}`
@@ -176,7 +192,7 @@ patch, every key optional:
 ```
 `action` is an `ACTIONS` id or `idle`, `flee`, `dead`. `step` is `walk`, `work`, `eat`, `sleep`, `talk`, `idle`. `carry` is an item id or null.
 
-Event types: `say {from,to,text,tone}`, `thought {from,text}`, `goal {from,text}`, `task {from,action,label}`, `ate {from,item}`, `gathered {from,item,amount}`, `site {building,kind,name,by}`, `built {building,kind,name,by}`, `destroyed {kind,name}`, `trade {from,name,work,founded}`, `proposal {id,text,effect,by}`, `vote {proposal,from,stance}`, `law {id,text,effect,by}`, `rejected {id,text}`, `repealed {id,text}`, `prayer {from,text}`, `power {by,power,params,ok,affected}`, `rival {text,to}`, `attack {kind,target}`, `killed {kind,by}`, `died {from,cause}`, `revived {from}`, `arrived {from}`, `bond {a,b,kind:"friend"|"rival"|"love"}`, `weather {weather}`, `season {season}`, `day {day}`, `gift {from,to,item,amount}`, `mind {modelId,state}`.
+Event types: `say {from,to,text,tone}`, `thought {from,text}`, `goal {from,text}`, `task {from,action,label}`, `ate {from,item}`, `gathered {from,item,amount}`, `site {building,kind,name,by}`, `built {building,kind,name,by}`, `destroyed {kind,name}`, `trade {from,name,work,founded}`, `proposal {id,text,effect,by}`, `vote {proposal,from,stance}`, `law {id,text,effect,by}`, `rejected {id,text}`, `repealed {id,text}`, `prayer {from,text}`, `power {by,power,params,ok,affected}`, `rival {text,to}`, `attack {kind,target}`, `killed {kind,by}`, `died {from,cause}`, `revived {from}`, `arrived {from}`, `bond {a,b,kind:"friend"|"rival"|"love"}`, `weather {weather}`, `season {season}`, `day {day}`, `gift {from,to,item,amount}`, `mind {modelId,state}`, `taskDone {from,action}`, `parted {a,b}`, `vigil {text}` (a waiting order came due), `tale {kind,tone,text,texts}`.
 `from`, `to`, `by` are ids; the client resolves names, and every event also carries `fromName`/`toName`/`byName` where relevant so history survives removals.
 
 ## Avatar: the player inside the world
@@ -197,6 +213,8 @@ Acts need range (3 tiles, 6 as giant): `talk {target,text}`, `shout {text}` (rad
 Villagers perceive the avatar. Each citizen has `belief: {faith 0..1, fear 0..1, seen: count, opinion: string}`. The first sighting is an event. While the avatar is within 8 tiles and visible they react by belief and personality: `stare`, `greet`, `kneel`, `follow`, `flee`, `ignore`. They turn their head and body toward the avatar. `giant` and `light` leave no doubt that this is a god. `human` is a stranger until a miracle happens nearby. Powers used within sight of villagers move faith and fear according to whether they help or harm, and villagers remember and gossip about it.
 
 `sim.playerSay(toId, text)` is what `talk` calls. The villager stops, faces the avatar and answers. The mind treats it as top priority, answers in about one model call, remembers it, and may obey, refuse, bargain or ask for something. The reply may include `do`. With no model a local reply that depends on belief, needs and current task is used. The player can also talk to a villager from the sky; then the villager hears a voice.
+
+When the page that controls the avatar stops answering for 30 seconds, the avatar goes back to the sky.
 
 Citizen reaction appears in tickState as `react`: one of the words above or null. tickState also has `avatar: {active, form, name, x, y, facing, moving, act, carry}`. Snapshot has `avatar`.
 

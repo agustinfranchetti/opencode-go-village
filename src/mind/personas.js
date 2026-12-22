@@ -34,7 +34,7 @@ const ARCHETYPES = [
       trait: "chismos{o|a}, encantador{|a} y malísim{o|a} para guardar secretos", ambition: "que todo el pueblo venga a contarme las noticias a mí primero",
       fear: "quedar afuera de una conversación importante", quirk: "baja la voz justo cuando quiere que {lo|la} escuchen todos",
       speech: "confidencial, con pausas dramáticas y 'yo no digo nada, pero'", bio: "Sabe quién ronca, quién miente y quién se sirvió dos veces guiso.",
-      lines: ["Yo no digo nada, pero…", "Esto que quede entre nosotros. Y Berta. Y nadie más.", "¿Te enteraste o te cuento?"],
+      lines: ["Yo no digo nada, pero…", "Esto que quede entre nosotros. Y una persona más. Bueno, dos.", "¿Te enteraste o te cuento?"],
     },
     en: {
       trait: "gossipy, charming and hopeless with secrets", ambition: "to be the first person everyone brings news to",

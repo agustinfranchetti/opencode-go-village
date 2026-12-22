@@ -6,13 +6,77 @@ import { createMockGateway } from "./MockGateway.js";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const FLEXIBLE = new Set(["will", "converse", "god"]);
 const TIMEOUTS = { talk: 14_000, converse: 25_000, will: 25_000, whisper: 25_000, reply: 25_000, god: 45_000, plan: 40_000, check: 45_000 };
 const RETRIES = { talk: 1, converse: 1, will: 1, check: 0 };
 const RETRYABLE = new Set(["timeout", "network", "server", "garbage", "empty", "rate_limit"]);
 const OUT_OF_CREDIT = /credit|balance|billing|insufficient|quota|token.?pass|payment|subscription/i;
-const USAGE_LIMIT = /usage.?limit|quota|limit reached/i;
+const USAGE_LIMIT = /usage.?limit|usage cap|quota|(hourly|daily|weekly|monthly|plan|spending|subscription|account).{0,12}limit/i;
+const ONE_MODEL_LIMIT = /rate.?limit|per.?(sec|min)|\b[rt]pm\b/i;
+const BAD_KEY = /(invalid|incorrect|wrong|missing|expired|revoked|disabled|no).{0,24}(api.?key|token|credential)|(api.?key|credential).{0,24}(invalid|incorrect|not valid|missing|expired|revoked|disabled|not found)|unauthenticated|authentication.?(error|failed|required)/i;
 const REJECTS_THINKING = /reason|think|effort|output_config/i;
 const UNKNOWN_MODEL = /model.*(not found|not exist|unknown|invalid|not supported|unsupported|retired|deprecated)|(unknown|invalid|unsupported) model|no such model/i;
+
+const SERVICE = { opencode: "OpenCode Go", vercel: "Vercel AI Gateway" };
+
+const WORDS = {
+  es: {
+    auth: (service, key) => `${service} no aceptó tu ${key}. Copiala de nuevo en .env, sin espacios ni comillas, y volvé a iniciar`,
+    credit: (service, detail) => `${service} dice que no te queda crédito: ${detail}`,
+    pass: "se agotó el Token Pass",
+    passWindow: "se agotó el cupo de estas horas del Token Pass",
+    noCredit: "no queda crédito en Vercel AI Gateway",
+    paying: "Se agotó el Token Pass y las llamadas a Vercel ahora gastan tu crédito pago. Para evitarlo, usá una clave creada solo para el Token Pass",
+    denied: (detail) => `esta clave no puede usar este modelo: ${detail}`,
+    unknown: (detail) => `este modelo ya no existe o cambió de nombre: ${detail}`,
+    rateLimit: (detail) => `demasiados pedidos seguidos: ${detail}`,
+    server: (status, detail) => `falló el servicio (${status}): ${detail}`,
+    rejected: (status, detail) => `no aceptó el pedido (${status}): ${detail}`,
+    timeout: (seconds) => `no contestó en ${seconds} s`,
+    network: (detail) => `no hay conexión con el servicio: ${detail}`,
+    garbage: "el servicio devolvió algo que no es JSON",
+    allThinking: "gastó todo su espacio en razonar y no contestó",
+    noText: "contestó sin texto",
+    missing: "el servicio ya no lo ofrece",
+    unconfigured: "no está configurado",
+    probing: "esperando una prueba para ver si volvió",
+    budget: "se llegó al límite de gasto por hora",
+    pacing: "se está cuidando el gasto",
+    noDetail: "sin detalles",
+    paused: (service, minutes, reason) => `[mente] ${service} en pausa por ${minutes} min: ${reason}`,
+    gone: (service, ids) => `[mente] ${service} ya no ofrece: ${ids}. Sus aldeanos usan otro modelo`,
+    unread: (service, detail) => `[mente] No pude leer la lista de modelos de ${service} (${detail}). Sigo con la lista incluida`,
+    strange: (service) => `[mente] La lista de modelos de ${service} no incluye ninguno de los conocidos. La ignoro y pruebo igual`,
+  },
+  en: {
+    auth: (service, key) => `${service} did not accept your ${key}. Copy it again into .env, without spaces or quotes, and restart`,
+    credit: (service, detail) => `${service} says you are out of credit: ${detail}`,
+    pass: "the Token Pass is used up",
+    passWindow: "the Token Pass window is used up",
+    noCredit: "no AI Gateway credit left",
+    paying: "The Token Pass is used up and Vercel calls now spend your paid credit. To prevent that, use a key scoped to the Token Pass",
+    denied: (detail) => `this key cannot use this model: ${detail}`,
+    unknown: (detail) => `this model is gone or was renamed: ${detail}`,
+    rateLimit: (detail) => `too many requests in a row: ${detail}`,
+    server: (status, detail) => `the service failed (${status}): ${detail}`,
+    rejected: (status, detail) => `rejected the request (${status}): ${detail}`,
+    timeout: (seconds) => `no answer in ${seconds} s`,
+    network: (detail) => `cannot reach the service: ${detail}`,
+    garbage: "the provider returned something that is not JSON",
+    allThinking: "spent all its tokens thinking",
+    noText: "returned no text",
+    missing: "not offered by the provider",
+    unconfigured: "not configured",
+    probing: "waiting for a recovery check",
+    budget: "the hourly spending cap was reached",
+    pacing: "spending is being paced",
+    noDetail: "no details",
+    paused: (service, minutes, reason) => `[mind] ${service} paused for ${minutes} min: ${reason}`,
+    gone: (service, ids) => `[mind] ${service} no longer offers: ${ids}. Their villagers use another model`,
+    unread: (service, detail) => `[mind] could not read the ${service} model list (${detail}); using the built-in list`,
+    strange: (service) => `[mind] the ${service} model list has none of the known models; ignoring it and trying anyway`,
+  },
+};
 
 export class GatewayError extends Error {
   constructor(kind, message, details = {}) {
@@ -94,12 +158,16 @@ export function createGateway(config, options = {}) {
     now = Date.now,
     sleep = defaultSleep,
     random = Math.random,
-    endpoints = ENDPOINTS,
+    endpoints = config.endpoints ?? ENDPOINTS,
     log = console,
     autoStart = true,
     creditPollMs = 5 * MINUTE,
+    timers: clock = globalThis,
   } = options;
 
+  const words = WORDS[config.language] ?? WORDS.es;
+  const keyName = (provider) => config.keyNames?.[provider] ?? (provider === "vercel" ? "AI_GATEWAY_API_KEY" : "OPENCODE_API_KEY");
+  const badKey = (provider, status) => new GatewayError("auth", words.auth(SERVICE[provider], keyName(provider)), { status });
   let budget = options.budget ?? createBudget({ usdPerHour: config.budgetUsdPerHour, now });
   const sessionBase = options.sessionId ?? `village-${randomUUID()}`;
   const slots = createSlots({ total: 8, reservedForPlayer: 2, perModel: 2 });
@@ -114,7 +182,7 @@ export function createGateway(config, options = {}) {
   function stateOf(modelId) {
     if (!modelStates.has(modelId)) {
       modelStates.set(modelId, {
-        failures: 0, benches: 0, benchedUntil: 0, reason: null, missing: false, plain: false, boost: 1,
+        failures: 0, benches: 0, benchedUntil: 0, reason: null, trouble: null, missing: false, plain: false, boost: 1,
         calls: 0, errors: 0, costUsd: 0, tokensIn: 0, tokensOut: 0, avgMs: null, avgOut: null, lastError: null,
       });
     }
@@ -148,12 +216,13 @@ export function createGateway(config, options = {}) {
     };
   }
 
-  function bench(modelId, ms, reason) {
+  function bench(modelId, ms, reason, trouble) {
     const state = stateOf(modelId);
     const wasUp = state.benchedUntil <= now();
     state.benchedUntil = now() + ms;
     state.benches++;
     state.reason = reason;
+    state.trouble = trouble;
     if (wasUp) announce(modelId, "benched", reason);
   }
 
@@ -165,7 +234,7 @@ export function createGateway(config, options = {}) {
     state.pauseKind = kind;
     state.reason = reason;
     if (!wasUp) return;
-    log.warn(`[mind] ${provider} paused for ${Math.round(ms / MINUTE)} min: ${reason}`);
+    log.warn(words.paused(SERVICE[provider], Math.max(1, Math.round(ms / MINUTE)), reason));
     for (const model of pool) if (model.provider === provider) announce(model.id, "paused", reason);
   }
 
@@ -177,33 +246,44 @@ export function createGateway(config, options = {}) {
   }
 
   function unavailableReason(model) {
-    if (!model || !providerStates.has(model.provider)) return "not configured";
+    if (!model || !providerStates.has(model.provider)) return words.unconfigured;
     const provider = providerStates.get(model.provider);
     const state = stateOf(model.id);
-    if (state.missing) return "not offered by the provider";
+    if (state.missing) return words.missing;
     if (provider.pausedUntil > now()) return provider.reason;
     if (state.benchedUntil > now()) return state.reason;
     const probing = state.failures >= 3 || provider.pauseKind;
-    if (probing && slots.activeFor(model.id) > 0) return "waiting for a recovery check";
+    if (probing && slots.activeFor(model.id) > 0) return words.probing;
     return null;
   }
 
+  function errorDetail(text) {
+    let detail = text;
+    try {
+      const data = JSON.parse(text);
+      const error = data.error ?? data;
+      detail = typeof error === "string" ? error : error.message ?? data.message ?? text;
+    } catch {
+      detail = String(text).replace(/<[^>]*>/g, " ");
+    }
+    return redact(detail).trim() || words.noDetail;
+  }
+
   function classify(status, text, model) {
-    const detail = redact(text) || "no details";
-    if (status === 401) return new GatewayError("auth", `invalid API key for ${model.provider}`, { status });
-    if (status === 402) return new GatewayError("credit", `${model.provider} is out of credit: ${detail}`, { status });
+    const detail = errorDetail(text);
+    const service = SERVICE[model.provider];
+    if (status === 401) return badKey(model.provider, status);
+    if (status === 402) return new GatewayError("credit", words.credit(service, detail), { status });
     if (status === 403) {
       const wholeProvider = OUT_OF_CREDIT.test(text) && (model.provider !== "vercel" || model.tokenPass);
-      return wholeProvider
-        ? new GatewayError("credit", `${model.provider} refused for lack of credit: ${detail}`, { status })
-        : new GatewayError("forbidden", `access denied: ${detail}`, { status });
+      if (wholeProvider) return new GatewayError("credit", words.credit(service, detail), { status });
+      return BAD_KEY.test(text) ? badKey(model.provider, status) : new GatewayError("forbidden", words.denied(detail), { status });
     }
-    if (status === 404 || (status === 400 && UNKNOWN_MODEL.test(text))) {
-      return new GatewayError("missing", `model not available: ${detail}`, { status });
-    }
-    if (status === 429) return new GatewayError("rate_limit", `rate limited: ${detail}`, { status, usageLimit: USAGE_LIMIT.test(text) });
-    if (status === 408 || status >= 500) return new GatewayError("server", `server error ${status}: ${detail}`, { status });
-    return new GatewayError("rejected", `rejected with ${status}: ${detail}`, { status, aboutThinking: REJECTS_THINKING.test(text) });
+    if (status === 404 || ([400, 410, 422].includes(status) && UNKNOWN_MODEL.test(text))) return new GatewayError("missing", words.unknown(detail), { status });
+    if (status === 400 && BAD_KEY.test(text)) return badKey(model.provider, status);
+    if (status === 429) return new GatewayError("rate_limit", words.rateLimit(detail), { status, usageLimit: USAGE_LIMIT.test(detail) && !ONE_MODEL_LIMIT.test(detail) });
+    if (status === 408 || status >= 500) return new GatewayError("server", words.server(status, detail), { status });
+    return new GatewayError("rejected", words.rejected(status, detail), { status, aboutThinking: REJECTS_THINKING.test(text) });
   }
 
   async function send(model, { system, user, maxTokens, sessionId, timeoutMs }) {
@@ -215,7 +295,7 @@ export function createGateway(config, options = {}) {
       plain: stateOf(model.id).plain,
     });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = clock.setTimeout(() => controller.abort(), timeoutMs);
     let response;
     let text;
     try {
@@ -227,10 +307,10 @@ export function createGateway(config, options = {}) {
       });
       text = await response.text();
     } catch (error) {
-      if (controller.signal.aborted) throw new GatewayError("timeout", `no answer in ${Math.round(timeoutMs / 1000)} s`);
-      throw new GatewayError("network", `network error: ${redact(error.cause?.code ?? error.message)}`);
+      if (controller.signal.aborted) throw new GatewayError("timeout", words.timeout(Math.round(timeoutMs / 1000)));
+      throw new GatewayError("network", words.network(redact(error.cause?.code ?? error.message)));
     } finally {
-      clearTimeout(timer);
+      clock.clearTimeout(timer);
     }
     if (!response.ok) {
       const error = classify(response.status, text, model);
@@ -241,7 +321,7 @@ export function createGateway(config, options = {}) {
     try {
       data = JSON.parse(text);
     } catch {
-      throw new GatewayError("garbage", "the provider returned something that is not JSON", { mayHaveCost: true });
+      throw new GatewayError("garbage", words.garbage, { mayHaveCost: true });
     }
     if (data?.error) throw classify(Number(data.error.code) || 500, JSON.stringify(data.error), model);
     return parseResponse(model.wire, data);
@@ -260,7 +340,7 @@ export function createGateway(config, options = {}) {
   function recordSuccess(model, result, ms) {
     const state = stateOf(model.id);
     const recovered = state.failures >= 3 || state.benchedUntil > 0;
-    Object.assign(state, { failures: 0, benches: 0, benchedUntil: 0, reason: null, lastError: null });
+    Object.assign(state, { failures: 0, benches: 0, benchedUntil: 0, reason: null, trouble: null, lastError: null });
     state.avgMs = ewma(state.avgMs, ms);
     if (providerStates.get(model.provider).pausedUntil <= now()) resumeProvider(model.provider);
     if (recovered) announce(model.id, "ok", null);
@@ -276,16 +356,22 @@ export function createGateway(config, options = {}) {
     if (error.kind === "credit") {
       return pauseProvider(model.provider, "credit", error.message, Math.min(HOUR, 5 * MINUTE * 2 ** Math.min(provider.pauses, 5)));
     }
-    if (error.kind === "missing" || error.kind === "forbidden") return bench(model.id, HOUR, error.message);
+    if (error.kind === "missing" || error.kind === "forbidden") return bench(model.id, HOUR, error.message, error.kind);
     if (error.kind === "rate_limit" && error.usageLimit) {
       return pauseProvider(model.provider, "limit", error.message, Math.min(6 * HOUR, Math.max(MINUTE, error.retryAfterMs ?? 10 * MINUTE)));
     }
     state.failures++;
-    if (error.kind === "rate_limit" && error.retryAfterMs > 0) return bench(model.id, Math.min(HOUR, error.retryAfterMs), error.message);
-    if (state.failures >= 3) bench(model.id, Math.min(30 * MINUTE, 30_000 * 2 ** Math.min(state.benches, 7)), error.message);
+    if (error.kind === "rate_limit" && error.retryAfterMs > 0) return bench(model.id, Math.min(HOUR, error.retryAfterMs), error.message, error.kind);
+    if (state.failures >= 3) bench(model.id, Math.min(30 * MINUTE, 30_000 * 2 ** Math.min(state.benches, 7)), error.message, error.kind);
   }
 
-  async function chat({ modelId, system = "", user = "", maxTokens = 320, purpose = "plan", session, timeoutMs, retries }) {
+  function standIn(modelId, purpose, size) {
+    const refusal = unavailableReason(modelById(modelId));
+    return refusal && FLEXIBLE.has(purpose) ? pickModel(modelId, purpose, size) ?? modelId : modelId;
+  }
+
+  async function chat({ modelId: requested, system = "", user = "", maxTokens = 320, purpose = "plan", session, timeoutMs, retries }) {
+    const modelId = standIn(requested, purpose, { chars: system.length + user.length, maxTokens });
     const model = modelById(modelId);
     const refusal = unavailableReason(model);
     if (refusal) throw new GatewayError("unavailable", `${modelId}: ${refusal}`);
@@ -296,6 +382,7 @@ export function createGateway(config, options = {}) {
     const longestWait = priority === 0 ? 1500 : 10_000;
     const state = stateOf(model.id);
     let spent = 0;
+    let blamed = null;
 
     await slots.acquire(model.id, priority);
     try {
@@ -305,9 +392,10 @@ export function createGateway(config, options = {}) {
       for (let attempt = 1; ; attempt++) {
         const { expected, worst } = estimate(model, { chars: system.length + user.length, maxTokens });
         const admission = budget.admit({ purpose, expected, worst });
-        if (!admission.ok) throw new GatewayError("budget", `over budget (${admission.reason})`);
+        if (!admission.ok) throw new GatewayError("budget", admission.reason === "pacing" ? words.pacing : words.budget);
 
         const startedAt = now();
+        const sentPlain = state.plain;
         state.calls++;
         let failure;
         try {
@@ -325,7 +413,7 @@ export function createGateway(config, options = {}) {
             return recordSuccess(model, { text: answer.text, usage: answer.usage, costUsd: spent, ms, modelId: model.id }, ms);
           }
           if (answer.truncated) state.boost = Math.min(4, state.boost * 2);
-          failure = new GatewayError("empty", answer.truncated ? "spent all its tokens thinking" : "returned no text");
+          failure = new GatewayError("empty", answer.truncated ? words.allThinking : words.noText);
         } catch (error) {
           if (!(error instanceof GatewayError)) {
             budget.settle(admission.id, 0);
@@ -335,10 +423,13 @@ export function createGateway(config, options = {}) {
           spent += settleCost(model, admission.id, expected, { failure });
         }
 
-        if (failure.kind === "rejected" && failure.aboutThinking && !state.plain) {
+        if (failure.kind === "rejected" && !sentPlain) {
           state.plain = true;
+          state.boost = Math.max(2, state.boost);
+          blamed = failure;
           continue;
         }
+        if (failure.kind === "rejected" && blamed && !blamed.aboutThinking) state.plain = false;
         const wait = Math.max(failure.retryAfterMs ?? 0, 400 * 2 ** (attempt - 1) * (0.6 + random() * 0.8));
         const giveUp = attempt >= attempts || !RETRYABLE.has(failure.kind) || failure.usageLimit || wait > longestWait;
         if (giveUp) {
@@ -363,42 +454,51 @@ export function createGateway(config, options = {}) {
     return verdict.ok ? { ok: true, ...cost } : { ok: false, reason: verdict.reason, kind: "budget", ...cost };
   }
 
-  function pickModel(preferredId, purpose = "plan", size = {}) {
-    const preferred = modelById(preferredId);
+  function pickModel(preferredId, purpose = "plan", size = {}, { exclude = null } = {}) {
+    const preferred = preferredId === exclude ? null : modelById(preferredId);
+    const { family } = modelById(preferredId) ?? {};
     const hurried = priorityOf(purpose) === 0;
     const isSlow = (model) => model.slow || (stateOf(model.id).avgMs ?? 0) > 11_000;
     const affordable = (model) => budget.canEverAfford({ purpose, worst: estimate(model, size).worst });
     if (preferred && !unavailableReason(preferred) && affordable(preferred) && !(hurried && isSlow(preferred))) return preferred.id;
-    const substitutes = pool.filter((model) => model.id !== preferredId && !unavailableReason(model) && affordable(model) && !(hurried && isSlow(model)));
-    const score = (model) => estimate(model, size).expected * (model.family === preferred?.family ? 0.3 : 1) + slots.activeFor(model.id) * 0.0005;
+    const substitutes = pool.filter((model) => model.id !== preferredId && model.id !== exclude && !unavailableReason(model) && affordable(model) && !(hurried && isSlow(model)));
+    const score = (model) => estimate(model, size).expected * (model.family === family ? 0.3 : 1) + slots.activeFor(model.id) * 0.0005;
     substitutes.sort((a, b) => score(a) - score(b));
     if (substitutes.length) return substitutes[0].id;
     return preferred && !unavailableReason(preferred) && affordable(preferred) ? preferred.id : null;
   }
 
-  async function getJson(url, headers) {
-    const response = await request(url, { headers, signal: AbortSignal.timeout(15_000) });
+  async function getJson(provider, url) {
+    const response = await request(url, { headers: authHeaders(provider, config.keys[provider]), signal: AbortSignal.timeout(15_000) });
     const text = await response.text();
+    if (response.status === 401 || (response.status === 403 && BAD_KEY.test(text))) throw badKey(provider, response.status);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return JSON.parse(text);
+  }
+
+  function rejectKey(provider, error) {
+    if (error.kind === "auth") pauseProvider(provider, "auth", error.message, 10 * MINUTE);
+    return error.kind === "auth";
   }
 
   async function checkProviderModels(provider) {
     const state = providerStates.get(provider);
     try {
-      const data = await getJson(modelListUrl(provider, endpoints[provider]), authHeaders(provider, config.keys[provider]));
+      const data = await getJson(provider, modelListUrl(provider, endpoints[provider]));
       const entries = Array.isArray(data) ? data : data.data;
       const ids = new Set((entries ?? []).map((entry) => (typeof entry === "string" ? entry : entry?.id)).filter(Boolean));
-      if (!ids.size) throw new Error("the list is empty");
+      if (!ids.size) throw new Error("0");
       state.listed = ids.size;
-      const missing = pool.filter((model) => model.provider === provider && !ids.has(model.remoteId));
+      const mine = pool.filter((model) => model.provider === provider);
+      const missing = mine.filter((model) => !ids.has(model.remoteId));
+      if (missing.length && missing.length === mine.length && mine.length > 2) return void log.warn(words.strange(SERVICE[provider]));
       for (const model of missing) {
         stateOf(model.id).missing = true;
-        announce(model.id, "missing", "not offered by the provider");
+        announce(model.id, "missing", words.missing);
       }
-      if (missing.length) log.warn(`[mind] ${provider} no longer offers: ${missing.map((model) => model.remoteId).join(", ")}`);
+      if (missing.length) log.warn(words.gone(SERVICE[provider], missing.map((model) => model.remoteId).join(", ")));
     } catch (error) {
-      log.warn(`[mind] could not read the ${provider} model list (${redact(error.message)}); using the built-in catalog`);
+      if (!rejectKey(provider, error)) log.warn(words.unread(SERVICE[provider], redact(error.cause?.code ?? error.message)));
     }
   }
 
@@ -406,7 +506,7 @@ export function createGateway(config, options = {}) {
     const state = providerStates.get("vercel");
     if (!state) return;
     try {
-      const data = await getJson(`${endpoints.vercel}/v1/credits`, authHeaders("vercel", config.keys.vercel));
+      const data = await getJson("vercel", `${endpoints.vercel}/v1/credits`);
       const pass = data.token_pass;
       const window = pass?.window;
       state.credits = {
@@ -423,12 +523,16 @@ export function createGateway(config, options = {}) {
       const passUsable = Boolean(tokenPass) && tokenPass.remaining > 0 && windowOpen;
       if (balance <= 0 && !passUsable) {
         const reset = tokenPass && !windowOpen ? Date.parse(tokenPass.window.resetsAt) - now() : NaN;
-        const reason = tokenPass && tokenPass.remaining > 0 ? "the Token Pass window is used up" : "no AI Gateway credit left";
+        const reason = !tokenPass ? words.noCredit : tokenPass.remaining > 0 ? words.passWindow : words.pass;
         pauseProvider("vercel", "credit", reason, Number.isFinite(reset) ? Math.min(6 * HOUR, Math.max(MINUTE, reset)) : creditPollMs * 2);
       } else if (state.pauseKind === "credit" && passUsable) {
         resumeProvider("vercel");
       }
+      const paying = Boolean(tokenPass) && !passUsable && balance > 0;
+      if (paying && !state.paying) log.warn(`[${config.language === "en" ? "mind" : "mente"}] ${words.paying}.`);
+      state.paying = paying;
     } catch (error) {
+      if (rejectKey("vercel", error)) return;
       state.creditsError = redact(error.message);
     }
   }
@@ -443,6 +547,11 @@ export function createGateway(config, options = {}) {
     return { missing: missing() };
   }
 
+  function headline(providers) {
+    const troubled = Object.values(providers).filter((provider) => provider.state === "paused");
+    return troubled.length ? troubled.map((provider) => `${provider.reason}.`).join(" ") : providerStates.get("vercel")?.paying ? `${words.paying}.` : null;
+  }
+
   function missing() {
     return new Set(MODELS.filter((model) => modelStates.get(model.id)?.missing).map((model) => model.id));
   }
@@ -455,6 +564,7 @@ export function createGateway(config, options = {}) {
       providers[name] = {
         state: paused ? "paused" : "ok",
         reason: paused ? state.reason : null,
+        trouble: paused ? state.pauseKind : null,
         retryInMs: paused ? roughly(state.pausedUntil - t) : 0,
         modelsListed: state.listed,
         credits: state.credits,
@@ -471,7 +581,8 @@ export function createGateway(config, options = {}) {
         color: model.color,
         price: model.price,
         state: state.missing ? "missing" : provider.state === "paused" ? "paused" : benched ? "benched" : state.calls ? "ok" : "idle",
-        reason: state.missing ? "not offered by the provider" : provider.reason ?? (benched ? state.reason : null),
+        reason: state.missing ? words.missing : provider.reason ?? (benched ? state.reason : null),
+        trouble: state.missing ? "missing" : provider.trouble ?? (benched ? state.trouble : null),
         retryInMs: Math.max(provider.retryInMs, benched ? roughly(state.benchedUntil - t) : 0),
         thinking: slots.activeFor(model.id),
         calls: state.calls,
@@ -484,7 +595,7 @@ export function createGateway(config, options = {}) {
     });
     return {
       mode: "live",
-      message: null,
+      message: headline(providers),
       providers,
       models,
       budget: budget.status(),

@@ -117,6 +117,36 @@ export function resolveModels(reference, providers) {
   return MODELS.filter((model) => model.remoteId === reference && providers.includes(model.provider));
 }
 
+const WORDS = {
+  es: {
+    unknown: (id, near) => `MODELS incluye "${id}", que no existe o no está disponible con tus claves.${near ? ` ¿Quisiste decir ${near}?` : ""}`,
+    none: "Ninguno de los modelos pedidos está disponible: uso la lista de siempre.",
+    god: (id, near) => `GOD_MODEL="${id}" no está disponible con tus claves.${near ? ` ¿Quisiste decir ${near}?` : ""} Elijo otro.`,
+  },
+  en: {
+    unknown: (id, near) => `MODELS lists "${id}", which does not exist or is not available with your keys.${near ? ` Did you mean ${near}?` : ""}`,
+    none: "None of the requested models is available; using the default list.",
+    god: (id, near) => `GOD_MODEL="${id}" is not available with your keys.${near ? ` Did you mean ${near}?` : ""} Choosing another.`,
+  },
+};
+
+const wordsFor = (config) => WORDS[config.language] ?? WORDS.es;
+const pairs = (text) => {
+  const clean = String(text).toLowerCase().replace(/^(opencode|vercel):/, "").replace(/^.*\//, "").replace(/[^a-z0-9]/g, "");
+  return Array.from({ length: Math.max(0, clean.length - 1) }, (_, i) => clean.slice(i, i + 2));
+};
+
+export function nearestModel(reference, config, missing = new Set()) {
+  const wanted = pairs(reference);
+  const likeness = (model) => {
+    const own = pairs(model.remoteId);
+    const shared = wanted.filter((pair) => own.includes(pair)).length;
+    return (2 * shared) / Math.max(1, wanted.length + own.length);
+  };
+  const [best] = MODELS.filter((model) => config.providers.includes(model.provider) && !missing.has(model.id)).map((model) => ({ model, score: likeness(model) })).sort((a, b) => b.score - a.score);
+  return best?.score > 0.45 ? best.model.remoteId : null;
+}
+
 export function availableModels(config, { missing = new Set(), warnings = [] } = {}) {
   const usable = (model) => config.providers.includes(model.provider) && !missing.has(model.id);
   if (!config.models.length) return MODELS.filter((model) => model.enabledByDefault && usable(model));
@@ -124,7 +154,7 @@ export function availableModels(config, { missing = new Set(), warnings = [] } =
   const selected = [];
   for (const reference of config.models) {
     const matches = resolveModels(reference, config.providers).filter(usable);
-    if (!matches.length) warnings.push(`MODELS lists "${reference}", which is not available with the configured keys.`);
+    if (!matches.length) warnings.push(wordsFor(config).unknown(reference, nearestModel(reference, config, missing)));
     for (const model of matches) if (!selected.includes(model)) selected.push(model);
   }
   return selected;
@@ -150,12 +180,12 @@ function spreadInstances(models, instancesPerModel, limit) {
   return picked;
 }
 
-function chooseGodModel(config, usable, warnings) {
+function chooseGodModel(config, usable, warnings, missing) {
   if (config.mock) return MOCK_MODEL.id;
   if (config.godModel) {
     const [chosen] = resolveModels(config.godModel, config.providers);
-    if (chosen && config.providers.includes(chosen.provider)) return chosen.id;
-    warnings.push(`GOD_MODEL="${config.godModel}" is not available with the configured keys.`);
+    if (chosen && config.providers.includes(chosen.provider) && !missing.has(chosen.id)) return chosen.id;
+    warnings.push(wordsFor(config).god(config.godModel, nearestModel(config.godModel, config, missing)));
   }
   for (const provider of config.providers) {
     const preferred = GOD_PREFERENCE[provider].find((id) => usable.some((model) => model.id === id));
@@ -172,12 +202,12 @@ export function buildRoster(config, { missing = new Set() } = {}) {
   } else {
     let usable = availableModels(config, { missing, warnings });
     if (!usable.length) {
-      warnings.push("None of the requested models is available; using the default list.");
+      warnings.push(wordsFor(config).none);
       usable = availableModels({ ...config, models: [] }, { missing });
     }
     models = spreadInstances(usable, config.instancesPerModel, config.maxCitizens);
   }
-  const godModel = chooseGodModel(config, models, warnings);
+  const godModel = chooseGodModel(config, models, warnings, missing);
   for (const warning of warnings) if (!config.warnings?.includes(warning)) config.warnings?.push(warning);
   const citizens = models.map((model, i) => ({
     id: `v${i + 1}`,

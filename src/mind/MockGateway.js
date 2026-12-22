@@ -20,7 +20,7 @@ export function createMockGateway(config = {}, { sleep = (ms) => new Promise((re
       const ms = Math.round(rng.range(shortest, longest));
       try {
         const reply = improvise({ ...scene, crowdLines: [...(scene.crowdLines ?? []), ...recent] }, rng);
-        recent = [...recent, reply.say?.text, reply.thought].filter(Boolean).slice(-40);
+        recent = [...recent, reply.say?.text, reply.thought].filter(Boolean).slice(-260);
         const text = JSON.stringify(reply);
         await sleep(ms);
         return { text, usage: { in: 0, out: 0 }, costUsd: 0, ms, modelId: MOCK_MODEL.id };

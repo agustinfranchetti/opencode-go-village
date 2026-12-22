@@ -38,8 +38,10 @@ const bodies = {
     return body;
   },
   responses(model, { system, user, limit, plain }) {
-    const body = { model: model.remoteId, instructions: system, input: user, max_output_tokens: limit, store: false };
-    if (model.effort && !plain) body.reasoning = { effort: model.effort };
+    const body = { model: model.remoteId, instructions: system, input: user, max_output_tokens: limit };
+    if (plain) return body;
+    body.store = false;
+    if (model.effort) body.reasoning = { effort: model.effort };
     return body;
   },
   messages(model, { system, user, limit, plain }) {

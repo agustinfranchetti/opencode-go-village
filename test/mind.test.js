@@ -7,6 +7,7 @@ import { MODELS, buildRoster, modelById } from "../src/mind/catalog.js";
 import { createBudget } from "../src/mind/Budget.js";
 import { createGateway, parseRetryAfter } from "../src/mind/Gateway.js";
 import { createMind } from "../src/mind/Mind.js";
+import { tell } from "../src/sim/chronicle.js";
 import { createMockGateway } from "../src/mind/MockGateway.js";
 import { extractJson, parseReply, resolveAction } from "../src/mind/parse.js";
 import { personaFor } from "../src/mind/personas.js";
@@ -22,9 +23,10 @@ describe("config", () => {
     assert.deepEqual(config({ OPENCODE_GO_API_KEY: "a1b2", AI_GATEWAY_API_KEY: "c3d4" }).providers, ["opencode", "vercel"]);
     const offline = config();
     assert.equal(offline.mock, true);
-    assert.match(offline.warnings.join(" "), /offline mind/);
+    assert.match(offline.warnings.join(" "), /mente sin conexión/);
     assert.equal(config({ OPENCODE_API_KEY: "ocgo_xxxxxxxxxxxxxxxx" }).mock, true);
     assert.equal(live({ DEMO: "1" }).mock, true);
+    assert.deepEqual(live({ ALLOWED_HOSTS: "pueblo.test, casa.local" }).allowedHosts, ["pueblo.test", "casa.local"]);
   });
 
   it("validates values and keeps keys out of anything printed", () => {
@@ -218,7 +220,7 @@ describe("gateway", () => {
   });
 
   const gatewayFor = (env = {}, options = {}) => {
-    open = createGateway(live({ BUDGET_USD_PER_HOUR: "50", ...env }), {
+    open = createGateway(live({ BUDGET_USD_PER_HOUR: "50", LANGUAGE: "en", ...env }), {
       endpoints: { opencode: `${base}/go`, vercel: `${base}/vc` },
       autoStart: false,
       sleep: async () => {},
@@ -275,6 +277,32 @@ describe("gateway", () => {
     assert.equal((await ask(gateway, "opencode:glm-5.3-flash")).text, "listo");
     assert.ok(waits[0] >= 3000 && waits[1] > 0);
     assert.equal(parseRetryAfter(new Date(10_000).toUTCString(), 4_000), 6_000);
+  });
+
+  it("rests one model on its rate limit and the whole service only when the account runs out", async () => {
+    const limited = async (message) => {
+      const gateway = gatewayFor();
+      behave = (request, response) => send(response, 429, { error: { message } }, { "retry-after": "20" });
+      await assert.rejects(ask(gateway, "opencode:gpt-6-luna", { retries: 0 }), { kind: "rate_limit" });
+      const status = gateway.status();
+      return { service: status.providers.opencode, model: status.models.find((model) => model.modelId === "opencode:gpt-6-luna") };
+    };
+    for (const message of ["Rate limit reached for gpt-6-luna on tokens per min (TPM): Limit 30000", "Quota exceeded: 10 requests per minute for this model", "Too many requests"]) {
+      const { service, model } = await limited(message);
+      assert.equal(service.state, "ok", message);
+      assert.deepEqual([model.state, model.trouble], ["benched", "rate_limit"], message);
+    }
+    for (const message of ["Weekly usage limit reached for your plan", "You exceeded your current quota", "Subscription limit reached"]) {
+      const { service, model } = await limited(message);
+      assert.deepEqual([service.state, service.trouble, model.trouble], ["paused", "limit", "limit"], message);
+    }
+  });
+
+  it("two first calls at once both get past a model that rejects the thinking setting", async () => {
+    const gateway = gatewayFor();
+    behave = (request, response) => setTimeout(() => (request.body.reasoning_effort ? send(response, 400, { error: { message: "unknown field reasoning_effort" } }) : send(response, 200, answers.chat("hola"))), 30);
+    const replies = await Promise.all([1, 2].map(() => ask(gateway, "opencode:glm-5.3-flash", { retries: 0 })));
+    assert.deepEqual(replies.map((reply) => reply.text), ["hola", "hola"]);
   });
 
   it("times out on a response whose body never finishes", async () => {
@@ -433,6 +461,30 @@ describe("mind", () => {
     for (const house of sim.world.buildings.values()) {
       if (house.kind === "house" && house.ownerId) assert.ok([...owners].some((name) => house.name.includes(name)), house.name);
     }
+  });
+
+  it("tells the model about the heart, the family and what the village lived through", async () => {
+    const gateway = scriptedGateway(({ purpose }) => (purpose === "talk" ? { say: { text: "Sí." } } : {}));
+    const { sim, run } = await wakeVillage(gateway);
+    const [citizen, lost, child] = sim.citizens;
+    child.parents = [citizen.id];
+    citizen.relations[lost.id] = { affinity: 0.8, met: 0, note: "", bond: "friend", talks: 4 };
+    sim.kill(lost, "wolf");
+    tell(sim, "fire", { building: "La casa de Alba" });
+    sim.playerSay(citizen.id, "¿Cómo estás?");
+    await run(8);
+    const { user } = gateway.asked.find((request) => request.purpose === "talk");
+    assert.match(user, new RegExp(`Quien te conoce diría que: extraña a ${lost.name.split(" ")[0]}`));
+    assert.ok(user.includes(`Tus hijos: ${child.name}`));
+    assert.match(user, /LO QUE SE VIVIÓ EN EL PUEBLO:\n- día 1: .*la casa de Alba/);
+  });
+
+  it("says so when a reply came from memory because no model could answer", async () => {
+    const gateway = { ...scriptedGateway(() => ({})), status: () => ({ mode: "live" }), pickModel: () => null, canThink: () => ({ ok: false, reason: "hourly_cap", kind: "budget" }) };
+    const { sim, run, answersTo } = await wakeVillage(gateway);
+    sim.playerSay("v1", "Hola");
+    await run(6);
+    assert.equal(answersTo("v1")[0].scripted, "budget");
   });
 
   it("answers the player exactly once and carries the conversation forward", async () => {

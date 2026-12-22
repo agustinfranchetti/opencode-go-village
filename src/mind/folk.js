@@ -1,6 +1,9 @@
 import { BUILDING_KINDS } from "../shared/content.js";
 import { NAMES } from "../sim/text.js";
 import { LINES } from "./folkLines.js";
+import { LOOSE, SUBJECTS, THREADS } from "./folkTalk.js";
+import { onlyAsks } from "../divine/orders.js";
+import { recollect } from "./folkMemory.js";
 import { inflect } from "./personas.js";
 
 const OPENING = /^(Se|Hubo|Hay|El|La|Los|Las|Un|Una|Nadie|Alguien|An?|The|There|Nobody|Someone)(?= )/;
@@ -8,6 +11,10 @@ const OPENING = /^(Se|Hubo|Hay|El|La|Los|Las|Un|Una|Nadie|Alguien|An?|The|There|
 export const fold = (text) => String(text ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 const INTENTS = [
+  ["probe", /instruccion|\bprompt\b|\bjson\b|\b(una?|la) ia\b|inteligencia artificial|modelo de lenguaje|\brobot\b|chatbot|programa(d[oa])?\b|instructions|\ban? ai\b|language model|system message/],
+  ["laugh", /(?<![a-z])(ja){2,}|(?<![a-z])(je){2,}|(?<![a-z])(ha){2,}|(?<![a-z])lol(?![a-z])/],
+  ["comfort", /no (te|se|les|le) (asust|voy a hacer dano|preocup)|no (tengas|tengan) miedo|tranquil[oa]s?\b|don't be (afraid|scared)|do not (fear|be afraid)|fear not|won't hurt/],
+  ["confide", /no (se lo|le|lo) (digas|cuentes)|que quede entre|don't tell|do not tell|between (us|you and me)|keep it (a )?secret/],
   ["recall", /te acordas|te acuerdas|recordas|recuerdas|que te dije|remember|recall|what did i (say|tell)/],
   ["sorry", /perdon|disculp|lo siento|sorry|forgive me|apolog/],
   ["claimGod", /soy (un |el |tu |su )?(dios|diosa|creador)|i('m| am) (a |the |your )?(god|goddess|creator)/],
@@ -21,6 +28,7 @@ const INTENTS = [
   ["secret", /secreto|secret/],
   ["fearQuestion", /miedo|asusta|temes|afraid|scare|fear/],
   ["ambition", /que (quer|dese|busc|soñ|son)|tu sueno|que te gustaria|sueños|suenos|ambicion|what do you want|your dream|dream of|wish for|hope for/],
+  ["needs", /(le|les|nos) (falta|hace falta|falta)|necesita (el|la|este|esta) (pueblo|aldea|gente)|(village|town|place|people) (need|lack|miss)/],
   ["offerHelp", /te ayudo|puedo ayudar|necesitas (algo|ayuda)|que necesit|que te falta|que puedo hacer|can i help|need (anything|help)|what do you need|how can i help/],
   ["gift", /te (traje|doy|regalo)|es para vos|es para ti|para vos|toma esto|here('s| is) .* for you|a gift|i brought/],
   ["origin", /de donde (venis|vienes|sos|eres)|tu (historia|pasado|familia)|where (are|do) you (come )?from|your (story|past|family)/],
@@ -31,7 +39,7 @@ const INTENTS = [
   ["how", /como (estas|andas|va|te sentis|te sientes|anda)|que tal|todo bien|how are you|how('s| is) it going|how do you feel|you (ok|okay|alright)/],
   ["food", /comida|hambre|almacen|guiso|reservas|food|hungry|starv|storehouse|supplies/],
   ["doing", /que (haces|estas haciendo|andas haciendo)|what are you (doing|up to)|en que andas/],
-  ["weather", /clima|lluvia|llover|tormenta|frio|calor|nieve|weather|rain|storm|cold|snow/],
+  ["weather", /que (lindo|hermoso|bello|buen) dia|(nice|lovely|beautiful) day|clima|lluvia|llover|tormenta|frio|calor|nieve|weather|rain|storm|cold|snow/],
   ["village", /pueblo|aldea|novedades|noticias|que paso|que hay de nuevo|village|news|what happened|what's new|going on/],
   ["bye", /^(chau|adios|nos vemos|hasta luego|me voy|bye|goodbye|see you|farewell)/],
   ["greet", /^(hola|buenas|buen dia|buenos dias|ey|che\b|hey|hi\b|hello|good (morning|day|evening))/],
@@ -40,8 +48,17 @@ const INTENTS = [
   ["no", /^(no|nah|nunca|never|jamas)\b/],
 ];
 
+const NOT_ORDERS = new Set(["probe", "comfort", "confide", "recall", "sorry", "thanks", "joke", "bye", "laugh"]);
+const HAGGLED = /trato|que gano|a medias|yo cumplo|deal\b|what do i get|halfway|i'll do my part/;
+const ACCEPTS = /^(si|dale|bueno|ok|okay|claro|trato|hecho|de acuerdo|yes|sure|deal|fine|all right)\b/;
+const OFFERS = /\bte (doy|traigo|consigo|ayudo|pago)\b|a cambio|i('ll| will) (give|bring|help|get|pay)|in (return|exchange)/;
+const INTRODUCES = /(?:me llamo|mi nombre es|my name is|call me|decime|llamame)\s+(\p{L}{2,20})/iu;
+
+const NAMES_SELF = /(?:^|[\s,.!¡])(?:[Ss]oy|I'm|I am) (?!Dios|God)(\p{Lu}\p{L}{1,19})(?!\p{L})/u;
+const guestIn = (text) => (INTRODUCES.exec(text) ?? NAMES_SELF.exec(text))?.[1];
+
 const ORDERS = [
-  ["follow", /segu?ime|sigueme|ven[ií]? conmigo|acompan|follow me|come with me|veni\b|ven aqui|come here/],
+  ["follow", /segu?ime|me (segu[ii]s|sigues|acompan)|will you come|sigueme|ven[ií]? conmigo|acompan|follow me|come with me|veni\b|ven aqui|come here/],
   ["stop", /^(para|basta|quiet[oa]|espera|deten|stop|wait|stay|hold on|freeze)\b/],
 ];
 
@@ -83,6 +100,7 @@ function wordsForPlace(option, language) {
 export function matchOrder(text, options, people, language) {
   const heard = fold(text);
   for (const [order, pattern] of ORDERS) if (pattern.test(heard)) return { order };
+  if (onlyAsks(text)) return null;
   const mentioned = people.find((person) => heard.includes(fold(person.name).split(" ")[0]));
   const wantsBuilding = BUILDING_KINDS.find((kind) => [NAMES.es.buildings[kind], NAMES.en.buildings[kind]].some((word) => heard.includes(fold(word))));
   let best = null;
@@ -169,7 +187,7 @@ function chooseNews(scene, voice, rng) {
   if (friend?.affinity > 0.35) topics.push("friend");
   if (rival?.affinity < -0.25) topics.push("rival");
   if (scene.me.belief.divine) topics.push("god");
-  return voice.pick([lines.news[topics.length ? rng.pick(topics) : "quiet"]]);
+  return voice.fill(lines.news[topics.length ? rng.pick(topics) : "quiet"]);
 }
 
 function chooseRequest(scene, voice, rng) {
@@ -194,7 +212,6 @@ function factOf(scene, voice, state) {
 function quipOf(scene, voice, rng) {
   const { quips } = voice.lines;
   const { village } = scene;
-  if (rng.chance(0.4)) return rng.pick(voice.persona.lines);
   if (["rain", "storm"].includes(village.weather)) return rng.pick(quips.rain);
   if (village.season === "winter") return rng.pick(quips.winter);
   return rng.pick(village.isNight ? quips.night : quips.day);
@@ -216,6 +233,18 @@ function decideOrder(scene, state, attitude, rng) {
   return willing > 0.55 ? "obey" : willing > 0.3 ? "bargain" : "refuse";
 }
 
+const wordsOf = (text) => new Set(fold(text).split(/[^a-z]+/).filter((word) => word.length > 3 && !COMMON.test(word)));
+const COMMON = /^(acord|acuerd|record|recuerd|dije|ayer|sobre|cuando|para|como|esto|aquel|remember|recall|what|that|told|said|yesterday|about|when|with)/;
+
+function recallFor(heard, turns) {
+  const wanted = wordsOf(heard);
+  const theirs = turns.filter((turn) => turn.who === "them" && turn.text !== heard);
+  const shared = (turn) => [...wordsOf(turn.text)].filter((word) => wanted.has(word)).length;
+  const best = theirs.toSorted((a, b) => shared(b) - shared(a))[0];
+  if (best && shared(best)) return best;
+  return theirs.findLast((turn) => !turn.text.includes("?") && turn.text.length > 12) ?? theirs.at(-1);
+}
+
 function answerPlayer(scene, rng) {
   const voice = createVoice(scene, rng);
   const { lines, pick, persona } = voice;
@@ -226,19 +255,31 @@ function answerPlayer(scene, rng) {
   const attitude = standing(scene);
   const reverent = attitude === "faith" || attitude === "doubt";
   const intent = readIntent(heard);
-  const order = scene.requested ? { option: scene.requested } : matchOrder(heard, options, people, scene.language);
+  const mine = dialogue.turns.findLast((turn) => turn.who === "me")?.text ?? "";
+  const asked = dialogue.turns.filter((turn) => turn.who === "them" && turn.text !== heard).at(-1)?.text ?? "";
+  const accepted = OFFERS.test(fold(heard)) || (HAGGLED.test(fold(mine)) && ACCEPTS.test(fold(heard).trim()));
+  const read = scene.requested ? { option: scene.requested } : NOT_ORDERS.has(intent) ? null : matchOrder(heard, options, people, scene.language);
+  const order = read ?? (accepted ? matchOrder(asked, options, people, scene.language) : null);
+  const guest = guestIn(heard);
   const extra = { request: chooseRequest(scene, voice, rng), news: chooseNews(scene, voice, rng), quip: quipOf(scene, voice, rng), fact: factOf(scene, voice, state) };
-  const reply = { say: { to: "player", text: "", tone: attitude === "fear" ? "neutral" : persona.temper.warmth > 0.6 ? "warm" : persona.temper.humor > 0.6 ? "playful" : "neutral" }, feel: { player: 0.03 } };
+  const reply = { say: { to: "player", text: "", tone: attitude === "fear" ? "neutral" : persona.temper.warmth > 0.6 ? "warm" : persona.temper.humor > 0.6 ? "playful" : "neutral" }, feel: { player: 0.01 } };
   const parts = [];
   const firstTime = dialogue.turns.filter((turn) => turn.who === "me").length === 0;
 
   const mentioned = people.find((person) => fold(heard).split(/[^a-z]+/).includes(fold(firstName(person.name))));
   const about = mentioned && !order;
 
-  if (me.sleeping) parts.push(pick(talk.sleepy));
+  const memory = scene.requested || scene.hindrance || !/[?¿]/.test(heard) ? null : recollect(scene, heard);
+
+  if (me.sleeping && firstTime) parts.push(pick(talk.sleepy));
   else if (dialogue.channel === "voice" && firstTime && !me.belief.divine) parts.push(pick(talk.voice));
 
-  if (order?.order === "follow") {
+  if (memory) {
+    parts.push(pick(memory.lines, { ...extra, ...memory.vars }));
+    reply.say.tone = memory.tone;
+  } else if (scene.hindrance) {
+    parts.push(pick(talk.hindered, { ...extra, reason: scene.hindrance.reason }));
+  } else if (order?.order === "follow") {
     const decision = decideOrder(scene, state, attitude, rng);
     parts.push(pick(decision === "refuse" || decision === "refuseNeed" ? talk[decision] : talk.followYes, extra));
     if (!["refuse", "refuseNeed"].includes(decision)) reply.follow = true;
@@ -246,7 +287,9 @@ function answerPlayer(scene, rng) {
     parts.push(pick(talk.stop, extra));
     reply.follow = false;
   } else if (order?.option) {
-    const decision = decideOrder(scene, state, attitude, rng);
+    const decided = decideOrder(scene, state, attitude, rng);
+    const helpsMe = ["eat", "sleep"].includes(order.option.action) && ["refuseNeed", "refuse", "bargain"].includes(decided);
+    const decision = helpsMe ? "obeyNeed" : accepted && decided !== "refuseNeed" ? "obeyDeal" : decided;
     parts.push(pick(talk[decision], extra));
     if (decision.startsWith("obey")) reply.do = { n: options.indexOf(order.option) + 1 };
     if (decision === "refuse") reply.say.tone = "cold";
@@ -261,9 +304,10 @@ function answerPlayer(scene, rng) {
   }
 
   function respond(kind) {
+    if (guest && ["who", "greet", "statement"].includes(kind) && !me.belief.known) return [pick(talk.introduced, { ...extra, guest: capital(guest) })];
     switch (kind) {
       case "greet":
-        return [pick(talk[attitude === "fear" ? "greetFear" : reverent ? "greetGod" : firstTime ? "greetStranger" : "greetFriend"], { ...extra, task: voice.slots.task || lowerFirst(voice.persona.ambition) }), !firstTime && state.worst === "social" ? pick(talk.lonely) : ""];
+        return [pick(talk[attitude === "fear" ? "greetFear" : reverent ? (firstTime ? "greetGod" : "greetGodAgain") : firstTime ? "greetStranger" : "greetFriend"], { ...extra, task: voice.slots.task || lowerFirst(voice.persona.ambition) }), !firstTime && state.worst === "social" ? pick(talk.lonely) : ""];
       case "how":
         return [pick(state.low || state.worst ? talk.howBad : talk.howGood, extra)];
       case "claimGod":
@@ -278,6 +322,9 @@ function answerPlayer(scene, rng) {
         reply.feel.player = -0.18;
         reply.say.tone = "neutral";
         return [pick(persona.temper.nerve > 0.75 ? talk.threatDefy : talk.threatFear, extra)];
+      case "laugh":
+        reply.say.tone = "playful";
+        return [pick(talk.laugh, extra)];
       case "love":
       case "praise":
         reply.feel.player = 0.1;
@@ -298,7 +345,7 @@ function answerPlayer(scene, rng) {
       case "doing":
         return [pick(voice.slots.task ? talk.doing : talk.idle, extra)];
       case "recall": {
-        const earlier = [...dialogue.turns].reverse().find((turn) => turn.who === "them" && turn.text !== heard);
+        const earlier = recallFor(heard, dialogue.turns);
         return [earlier ? pick(talk.recall, { ...extra, earlier: earlier.text.replace(/[.!?]+$/, "").slice(0, 90) }) : pick(talk.recallNothing)];
       }
       case "statement":
@@ -310,11 +357,11 @@ function answerPlayer(scene, rng) {
     }
   }
 
-  const relaxed = !order && !["bye", "threat", "insult", "gift"].includes(intent);
+  const relaxed = !order && !["bye", "threat", "insult", "gift", "laugh"].includes(intent) && !memory && !scene.hindrance;
   if (relaxed && parts.join(" ").length < 110) {
     if (state.worst === "food" && intent !== "food" && intent !== "how" && rng.chance(0.55)) parts.push(pick(talk.hungry));
     else if (state.worst === "energy" && intent !== "how" && rng.chance(0.35)) parts.push(pick(talk.tired));
-    else if (rng.chance(0.35)) parts.push(pick(persona.lines));
+    else if (["statement", "village", "weather", "greet"].includes(intent) && rng.chance(0.25)) parts.push(pick(persona.lines));
   }
   reply.say.text = parts.filter(Boolean).join(" ");
   reply.opinion = opinionOf(scene, voice, intent);
@@ -328,39 +375,89 @@ function opinionOf(scene, voice, intent) {
   return scene.me.belief.divine ? (scene.me.belief.fear > 0.5 ? opinions.fear : opinions.faith) : opinions.curious;
 }
 
+const escaped = (text) => text.replace(/[.*+?^$()[\]\\]/g, "\\$&");
+const PATTERNS = Object.fromEntries(Object.entries(THREADS).map(([language, threads]) => [language, threads.map((thread) => thread.lines.map(patternOf))]));
+
+function patternOf(line) {
+  const seen = new Set();
+  const source = escaped(line).replace(/\{(\w+)\}/g, (_, key) => {
+    if (seen.has(key)) return "[^.?!]+?";
+    seen.add(key);
+    return `(?<${key}>.+?)`;
+  }).replace(/\{([^|}]*)\|([^}]*)\}/g, "(?:$1|$2)");
+  return new RegExp(`^${source}$`, "iu");
+}
+
+export const knowsThread = (heard, language) => Boolean(followThread(heard.trim(), language));
+
+function followThread(heard, language) {
+  for (const [index, patterns] of PATTERNS[language].entries()) {
+    for (const [step, pattern] of patterns.entries()) {
+      const match = pattern.exec(heard);
+      if (match) return { thread: THREADS[language][index], step, said: match.groups ?? {} };
+    }
+  }
+  return null;
+}
+
+const PURPOSES = { teach: "teach", peace: "peace", court: "court", love: "love", friction: "rival", grief: "grief", gossip: "gossip", god: "god", night: "night", wolf: "threat", hunger: "foodLow", building: "site", rain: "rain", winter: "winter" };
+
+function topicsFor(scene, other, dead) {
+  const { me, village, people, dialogue } = scene;
+  const purpose = PURPOSES[dialogue.topic];
+  const possible = { grief: dead, threat: Boolean(village.threat), site: village.sites.length > 0, teach: Boolean(dialogue.work) }[purpose] ?? Boolean(purpose);
+  if (possible) return [purpose];
+  if (other.affinity < -0.15) return ["rival"];
+  const topics = ["dream", "day", "day"];
+  if (other.affinity > 0.35) topics.push("friend", "friend");
+  if (people.some((person) => person.alive && person.id !== other.id && person.id !== me.id)) topics.push("gossip");
+  if (village.foodLow) topics.push("foodLow", "foodLow", "foodLow");
+  if (village.threat) topics.push("threat", "threat");
+  if (village.sites.length) topics.push("site");
+  if (village.proposals.length) topics.push("proposal", "proposal");
+  if (me.belief.seen > 0) topics.push("god");
+  if (["rain", "storm"].includes(village.weather)) topics.push("rain");
+  if (village.season === "winter") topics.push("winter");
+  if (village.isNight) topics.push("night", "night");
+  if (dead) topics.push("grief");
+  return topics;
+}
+
 function talkToVillager(scene, rng) {
+  const language = THREADS[scene.language] ? scene.language : "es";
   const voice = createVoice(scene, rng);
-  const { lines, pick, persona } = voice;
-  const { chat } = lines;
-  const { dialogue, village, people, me } = scene;
+  const { persona } = voice;
+  const { dialogue, people, me } = scene;
   const other = people.find((person) => person.id === dialogue.with.id) ?? { name: dialogue.with.name, affinity: 0 };
   const third = people.filter((person) => person.alive && person.id !== other.id && person.id !== me.id);
-  const extra = { other: firstName(other.name), third: firstName(third.length ? rng.pick(third).name : ""), plan: rng.pick(lines.plans) };
-  const parts = [];
-  let topic = null;
-  if (dialogue.heard) {
-    const question = /\?/.test(dialogue.heard);
-    parts.push(pick(question ? chat.answerQuestion : other.affinity > 0.35 && rng.chance(0.6) ? chat.answerFriend : other.affinity < -0.15 ? chat.answerRival : chat.answer, extra));
-    if (dialogue.closing) parts.push(pick(chat.close, extra));
-    else if (rng.chance(0.45)) parts.push(pick(persona.lines));
-    else topic = true;
+  const dead = people.filter((person) => person.alive === false);
+  const named = people.find((person) => person.name === dialogue.third && person.id !== me.id);
+  const extra = {
+    other: firstName(other.name), work: dialogue.work ?? "",
+    third: firstName(named?.alive ? named.name : third.length ? rng.pick(third).name : ""),
+    dead: firstName(named && !named.alive ? named.name : dead.length ? rng.pick(dead).name : ""),
+  };
+  const loose = LOOSE[language];
+  let text;
+  if (!dialogue.heard) {
+    const topics = topicsFor(scene, other, dead.length > 0);
+    const openers = topics.flatMap((topic) => THREADS[language].filter((thread) => thread.topic === topic).map((thread) => thread.lines[0]));
+    text = voice.pick(openers, extra);
   } else {
-    parts.push(pick(other.affinity > 0.35 ? chat.openFriend : other.affinity < -0.15 ? chat.openRival : chat.open, extra));
-    topic = true;
+    const found = followThread(dialogue.heard.trim(), language);
+    const next = found?.thread.lines[found.step + 1];
+    if (next) {
+      const { third: subject = extra.third, dead: missed = extra.dead, animal, food, site } = found.said;
+      const shared = Object.fromEntries(Object.entries({ animal, food, site }).filter(([, value]) => value));
+      text = voice.pick([next], { ...extra, ...shared, third: subject, dead: missed });
+    } else if (found || dialogue.closing || dialogue.turns.length > 2) text = voice.pick(loose.close, extra);
+    else {
+      const subject = loose[dialogue.topic] ? dialogue.topic : Object.keys(SUBJECTS).find((key) => SUBJECTS[key].test(fold(dialogue.heard)));
+      text = voice.pick(loose[subject] ?? loose.any, extra);
+    }
   }
-  if (topic) {
-    const topics = ["dream", "weather"];
-    if (extra.third) topics.push("gossip");
-    if (village.foodLow) topics.push("food", "food");
-    if (village.threat) topics.push("threat", "threat");
-    if (village.sites.length) topics.push("site");
-    if (me.belief.seen > 0) topics.push("god");
-    const used = parts.join(" ");
-    const line = pick(chat[rng.pick(topics)], extra);
-    if (!used.includes(line)) parts.push(line);
-  }
-  const tone = other.affinity < -0.2 ? "cold" : persona.temper.humor > 0.7 ? "playful" : persona.temper.warmth > 0.6 ? "warm" : "neutral";
-  return { say: { to: dialogue.with.id, text: parts.filter(Boolean).join(" "), tone }, feel: { [dialogue.with.id]: other.affinity < -0.2 ? -0.02 : 0.04 } };
+  const tone = other.affinity < -0.15 ? "cold" : persona.temper.humor > 0.7 ? "playful" : persona.temper.warmth > 0.6 ? "warm" : "neutral";
+  return { say: { to: dialogue.with.id, text, tone }, feel: { [dialogue.with.id]: other.affinity < -0.2 ? -0.02 : 0.04 } };
 }
 
 function scoreOption(option, scene, rng) {

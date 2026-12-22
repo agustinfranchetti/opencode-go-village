@@ -1,11 +1,12 @@
 import { createRng } from "../shared/rng.js";
-import { readOrder } from "../divine/orders.js";
+import { onlyAsks, readOrder } from "../divine/orders.js";
+import { feasible } from "../sim/tasks.js";
 import { styleFor } from "../sim/identity.js";
 import { answerPlayer as deliverAnswer } from "../sim/playertalk.js";
-import { t as phrase } from "../sim/text.js";
+import { NAMES, t as phrase } from "../sim/text.js";
 import { modelById } from "./catalog.js";
-import { improvise } from "./folk.js";
-import { parseReply } from "./parse.js";
+import { improvise, knowsThread } from "./folk.js";
+import { parseReply, soundsLike } from "./parse.js";
 import { genderOf, indexOfCitizen, personaFor } from "./personas.js";
 import { buildScene, orderLabel, renderSystem, renderUser } from "./prompts.js";
 
@@ -16,7 +17,7 @@ const MAX_PLAN_MS = 8 * 60_000;
 const TALK_FIRST_TRY_MS = 11_000;
 const TALK_SECOND_TRY_MS = 8_000;
 const LOG_LIMIT = 24;
-const CROWD_LINES = 60;
+const CROWD_LINES = 220;
 const MAX_PLANS_IN_FLIGHT = 4;
 const ANSWER_TOKENS = { talk: 340, whisper: 260, reply: 200, plan: 300 };
 const TYPICAL_PLAN = { chars: 5200, maxTokens: ANSWER_TOKENS.plan };
@@ -26,6 +27,9 @@ const TEMPER_MAP = {
   pious: (temper) => temper.faith,
   warm: (temper) => temper.warmth,
 };
+
+const OFFER = /[^.!?¡¿;,]*\b(te (doy|traigo|regalo|pago|consigo|ayudo|cuido)|a cambio|i('ll| will| can) (give|bring|help|pay)( you)?|in (return|exchange))\b[^.!?¡¿;,]*[.!?;,]?/giu;
+const withoutOffer = (text) => text.replace(OFFER, " ").replace(/\s+/g, " ").trim();
 
 const clamp = (value, min = 0, max = 1) => Math.max(min, Math.min(max, value));
 const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -43,7 +47,7 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
   let subscriptions = [];
   const heads = new Map();
   const talkLimits = new WeakMap();
-  const stats = { plans: 0, replies: 0, talks: 0, whispers: 0, improvised: 0, borrowed: 0, discarded: 0 };
+  const stats = { plans: 0, replies: 0, talks: 0, whispers: 0, improvised: 0, folklore: 0, borrowed: 0, discarded: 0 };
 
   function headOf(id) {
     if (!heads.has(id)) {
@@ -59,8 +63,8 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
 
   function chooseModel(citizen, purpose, exclude = null) {
     const size = { chars: 5200, maxTokens: ANSWER_TOKENS[purpose] };
-    const picked = gateway.pickModel(citizen.modelId, purpose, size);
-    if (!picked || picked === exclude) return null;
+    const picked = gateway.pickModel(citizen.modelId, purpose, size, { exclude });
+    if (!picked) return null;
     return gateway.canThink(picked, purpose, size).ok ? picked : null;
   }
 
@@ -91,13 +95,17 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
       session: citizen.id,
     });
     const people = [{ id: citizen.id, name: citizen.name }, ...scene.people.filter((person) => person.alive)];
-    const reply = parseReply(answer.text, { options: scene.options, people, selfId: citizen.id, replyTo, acceptProse });
+    const reply = parseReply(answer.text, { options: scene.options, people, selfId: citizen.id, replyTo, acceptProse, language: spoken });
     if (!reply) throw new Error("unreadable answer");
+    const { lines } = headOf(citizen.id);
+    if (reply.thought && soundsLike(reply.thought, lines)) reply.thought = "";
+    if (reply.say && (purpose === "plan" || purpose === "reply") && soundsLike(reply.say.text, lines)) reply.say = null;
     return reply;
   }
 
   function improviseReply(scene, citizen, replyTo) {
-    stats.improvised++;
+    if (replyTo === "player") stats.improvised++;
+    else stats.folklore++;
     const people = [{ id: citizen.id, name: citizen.name }, ...scene.people];
     return parseReply(JSON.stringify(improvise(scene, rng)), { options: scene.options, people, selfId: citizen.id, replyTo });
   }
@@ -187,9 +195,11 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     addRequestedOption(scene, citizen, text);
 
     let reply = null;
+    let trouble = gateway.status?.().mode === "live" ? "models" : null;
     const first = chooseModel(citizen, "talk");
+    if (trouble && !first && gateway.canThink(citizen.modelId, "talk", { chars: 5200, maxTokens: ANSWER_TOKENS.talk }).reason === "hourly_cap") trouble = "budget";
     for (const [attempt, timeoutMs] of [TALK_FIRST_TRY_MS, TALK_SECOND_TRY_MS].entries()) {
-      const modelId = attempt === 0 ? first : chooseModel(citizen, "talk") ?? first;
+      const modelId = attempt === 0 ? first : chooseModel(citizen, "talk", first) ?? first;
       if (!modelId || reply) break;
       try {
         reply = await consult(citizen, "talk", scene, { modelId, timeoutMs, retries: 0, replyTo: "player", acceptProse: true });
@@ -204,6 +214,7 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     }
     finish(citizen, token);
     if (citizen.playerTalk?.answered) return void stats.discarded++;
+    if (reply) trouble = null;
     reply ??= improviseReply(scene, citizen, "player");
     head.moment = null;
     head.nextPlanAt = Math.max(head.nextPlanAt, now() + 12_000);
@@ -214,16 +225,17 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     rememberOwnLine(head, line);
     const action = reply.follow === false ? { release: true } : reply.follow === true ? { action: "go", place: "player" } : reply.action;
     const waiting = Boolean(citizen.playerTalk);
-    deliverAnswer(sim, citizen, line, reply.say?.tone ?? "neutral", action ?? null);
+    deliverAnswer(sim, citizen, line, reply.say?.tone ?? "neutral", action ?? null, trouble ? { scripted: trouble } : {});
     if (waiting || !action) return;
     if (action.release) citizen.followingPlayer = false;
     else act(citizen, action);
   }
 
   function addRequestedOption(scene, citizen, text) {
+    if (onlyAsks(text)) return;
     let order = null;
     try {
-      order = readOrder(sim, text, { subject: citizen });
+      order = readOrder(sim, withoutOffer(text), { subject: citizen });
     } catch {
       return;
     }
@@ -231,6 +243,11 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     const { action, ...params } = order;
     const known = scene.options.findIndex((option) => option.action === action && Object.entries(params).every(([key, value]) => option.params?.[key] === value));
     const option = known >= 0 ? scene.options.splice(known, 1)[0] : { action, params, label: orderLabel(sim, spoken, action, params), distance: 0 };
+    const able = known >= 0 ? { ok: true } : feasible(sim, citizen, { action, params });
+    if (!able.ok) {
+      scene.hindrance = { label: option.label, reason: able.reason };
+      return;
+    }
     scene.options.unshift(option);
     scene.requested = option;
   }
@@ -289,23 +306,43 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     if (talk.turns.length >= limitOf(talk) || head.turnKey === key || head.working === "talk" || head.working === "reply" || head.heard) return;
     const modelId = chooseModel(citizen, "reply");
     head.turnKey = key;
-    if (modelId) replyTo(citizen, talk, key, modelId);
+    const other = sim.citizen(talk.a === citizen.id ? talk.b : talk.a);
+    const answerable = modelId && (talk.turns.length > 0 || !other || chooseModel(other, "reply"));
+    if (answerable) replyTo(citizen, talk, key, modelId);
+    else replyFromFolklore(citizen, talk, key);
   }
 
-  async function replyTo(citizen, talk, key, modelId) {
-    const head = headOf(citizen.id);
+  function sceneOfTalk(citizen, talk) {
     const other = sim.citizen(talk.a === citizen.id ? talk.b : talk.a);
-    const token = begin(citizen, "reply");
     const turns = talk.turns.map((turn) => ({ who: turn.from === citizen.id ? "me" : "them", text: turn.text }));
-    const scene = sceneFor(citizen, "reply", {
+    return sceneFor(citizen, "reply", {
       dialogue: {
         with: { id: other.id, name: other.name },
         channel: "presence",
         turns,
         heard: turns.at(-1)?.who === "them" ? turns.at(-1).text : "",
         closing: talk.turns.length >= limitOf(talk) - 1,
+        topic: talk.topic ?? null,
+        opener: talk.a === citizen.id,
+        work: talk.topic === "teach" ? NAMES[spoken].work[talk.work] ?? "" : "",
+        third: talk.third ? sim.citizen(talk.third)?.name ?? "" : "",
       },
     });
+  }
+
+  function replyFromFolklore(citizen, talk, key) {
+    const scene = sceneOfTalk(citizen, talk);
+    const { heard, with: other } = scene.dialogue;
+    if (heard && !knowsThread(heard, spoken)) return;
+    const reply = improviseReply(scene, citizen, other.id);
+    if (reply?.say) headOf(citizen.id).ready = { key, reply: { ...reply, thought: "" } };
+  }
+
+  async function replyTo(citizen, talk, key, modelId) {
+    const head = headOf(citizen.id);
+    const token = begin(citizen, "reply");
+    const scene = sceneOfTalk(citizen, talk);
+    const { with: other } = scene.dialogue;
     let reply = null;
     try {
       reply = await consult(citizen, "reply", scene, { modelId, timeoutMs: 18_000, retries: 0, replyTo: other.id });

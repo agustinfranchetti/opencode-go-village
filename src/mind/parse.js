@@ -6,6 +6,12 @@ const ESCAPES = { n: "\n", t: "\t", r: "", b: "", f: "" };
 const REPLY_KEYS = ["say", "do", "thought", "goal", "feel", "opinion", "remember", "bio", "follow"];
 const FREE_PARAMS = ["text", "name", "effect", "amount", "stance"];
 const BREAKS_CHARACTER = /\b(as an ai|ai (language )?model|language model|modelo de lenguaje|(como|soy) una? (ia|inteligencia artificial)|artificial intelligence|json)\b/i;
+const LEAKS_PROMPT = /(LO QUE PODÉS HACER YA|LO QUE YA HABLARON|TE DICE AHORA|YA LO DIJISTE O|WHAT YOU CAN DO RIGHT NOW|WHAT YOU TWO SAID|THEY SAY NOW|ALREADY SAID OR|respondé solo con un|answer only with one|forma de hablar:|way of speaking:|campos son opcionales|el resto es opcional|every field is optional|the rest is optional|system prompt|instrucciones del sistema|system instructions|frases tuyas, solo|"(say|do|thought)"\s*:)/i;
+const OTHER_SCRIPT = /[\u0400-\u04ff\u0600-\u06ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g;
+const COMMON_WORDS = {
+  es: new Set("que de la el los las un una y no me te se lo le es por con para pero si como más ya hay mi tu su al del en a vos soy sos está estoy tengo quiero voy yo eso esto acá muy todo nada bien hoy algo alguien también porque cuando".split(" ")),
+  en: new Set("the and you i i'm is are was to of it that this in on for with but not my your we they he she have has do don't can will what if so just at be me it's there here today something someone when because all no a".split(" ")),
+};
 const MAX_DEPTH = 12;
 
 class Unreadable extends Error {}
@@ -181,7 +187,35 @@ function unwrap(text) {
   return text;
 }
 
+export function speaksAnotherLanguage(text, language) {
+  if (!COMMON_WORDS[language] || !text) return false;
+  const letters = text.match(/\p{L}/gu)?.length ?? 0;
+  if ((text.match(OTHER_SCRIPT)?.length ?? 0) > letters * 0.15) return true;
+  const words = text.toLowerCase().replace(/’/g, "'").match(/[\p{L}']+/gu) ?? [];
+  const count = (set) => words.filter((word) => set.has(word)).length;
+  const own = count(COMMON_WORDS[language]);
+  const foreign = count(COMMON_WORDS[language === "es" ? "en" : "es"]);
+  return foreign >= 3 && foreign > own * 2 && foreign / words.length > 0.25;
+}
+
+const significant = (text) => new Set(foldName(text).split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 2));
+
+export function soundsLike(text, lines, threshold = 0.75) {
+  const words = significant(text);
+  if (words.size < 2) return lines.slice(-4).some((line) => foldName(line) === foldName(text));
+  return lines.some((line) => {
+    const other = significant(line);
+    const shared = [...words].filter((word) => other.has(word)).length;
+    return shared / (words.size + other.size - shared) >= threshold;
+  });
+}
+
 export function cleanSpeech(value, maxLength = 280) {
+  const text = tidyText(value, maxLength);
+  return BREAKS_CHARACTER.test(text) || LEAKS_PROMPT.test(text) ? "" : text;
+}
+
+export function tidyText(value, maxLength = 280) {
   if (typeof value !== "string") return "";
   let text = value
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]+/g, " ")
@@ -190,7 +224,6 @@ export function cleanSpeech(value, maxLength = 280) {
     .replace(/\s+/g, " ")
     .trim();
   text = unwrap(text);
-  if (BREAKS_CHARACTER.test(text)) return "";
   if (text.length > maxLength) {
     const cut = text.slice(0, maxLength);
     const sentence = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "), cut.lastIndexOf("… "));
@@ -262,13 +295,34 @@ export function resolveAction(choice, options, people = []) {
   return { action: fromOption(matching[0], flat) };
 }
 
-function readSay(raw, { people, replyTo }) {
+const THINKS_ALOUD = /^(okay|ok|alright|let me|let's|we need|the user|the player|i need to|i should|first,|hmm|bueno, (el usuario|tengo que responder)|el usuario|el jugador|tengo que responder|debo responder|vamos a pensar|necesito responder)\b/i;
+const NARRATOR = /^(vos|yo|tú|you|me|player|jugador|dios|god|usuario|user|assistant|system)$/;
+const LABEL = /(^|[.!?…»"”]\s+)([\p{Lu}][\p{L}]*(?: [\p{Lu}][\p{L}]*)?)(?: \((?:v\d+)\))?:\s+/gu;
+
+function ownWords(text, self, people) {
+  const isSelf = (label) => self && foldName(self.name).split(" ")[0] === foldName(label).split(" ")[0];
+  const isCast = (label) => NARRATOR.test(foldName(label)) || people.some((person) => foldName(person.name).split(" ")[0] === foldName(label).split(" ")[0]);
+  const labels = [...text.matchAll(LABEL)].filter((match) => isSelf(match[2]) || isCast(match[2]));
+  if (!labels.length) return text;
+  const mine = labels.findIndex((match) => isSelf(match[2]));
+  if (mine < 0) return labels[0].index > 0 ? text.slice(0, labels[0].index + 1).trim() : "";
+  const start = labels[mine].index + labels[mine][0].length;
+  const lead = mine === 0 && labels[0].index > 0 ? `${text.slice(0, labels[0].index + 1).trim()} ` : "";
+  return unwrap(`${lead}${text.slice(start, labels[mine + 1] ? labels[mine + 1].index + 1 : undefined)}`.trim());
+}
+
+const NOBODY = /^(all|everyone|everybody|todos|todas|todo el mundo|nadie|nobody|null|none|id|)$/;
+
+function readSay(raw, { people, replyTo, self, language }) {
   if (!raw) return null;
   const source = typeof raw === "string" ? { text: raw } : raw;
   if (typeof source !== "object" || Array.isArray(source)) return null;
-  const text = cleanSpeech(source.text ?? source.message);
-  if (!text) return null;
-  const to = source.to === undefined ? replyTo ?? null : resolvePerson(source.to, people) ?? replyTo ?? null;
+  const text = ownWords(cleanSpeech(source.text ?? source.message), self, people);
+  if (!text || !/\p{L}/u.test(text) || speaksAnotherLanguage(text, language)) return null;
+  const known = source.to === undefined || source.to === null ? null : resolvePerson(source.to, people);
+  const stranger = !known && !replyTo && source.to && source.to !== self?.id && !NOBODY.test(foldName(source.to));
+  if (stranger) return null;
+  const to = replyTo ?? known;
   const tone = TONES.includes(source.tone) ? source.tone : "neutral";
   return { to, text, tone };
 }
@@ -296,27 +350,29 @@ function closeCutSentence(raw) {
   else if (typeof raw[last] === "string") raw[last] = trim(raw[last]);
 }
 
-export function parseReply(text, { options = [], people = [], selfId = null, replyTo = null, acceptProse = false } = {}) {
+export function parseReply(text, { options = [], people = [], selfId = null, replyTo = null, acceptProse = false, language = null } = {}) {
   const others = people.filter((person) => person.id !== selfId);
+  const self = people.find((person) => person.id === selfId) ?? null;
+  const inLanguage = (line) => (speaksAnotherLanguage(line, language) ? "" : line);
   const found = extractJson(text, REPLY_KEYS);
   if (!found) {
-    const prose = acceptProse && !String(text).includes("{") ? cleanSpeech(dropReasoning(text), 260) : "";
-    if (!prose || prose.endsWith("…")) return null;
+    const prose = acceptProse && !String(text).includes("{") ? inLanguage(ownWords(cleanSpeech(dropReasoning(text), 260), self, others)) : "";
+    if (!prose || prose.endsWith("…") || THINKS_ALOUD.test(prose)) return null;
     return { thought: "", say: { to: replyTo, text: prose, tone: "neutral" }, action: null, actionError: null, goal: "", feel: {}, opinion: "", remember: "", bio: "", follow: null };
   }
   const raw = found.value;
   if (found.truncated) closeCutSentence(raw);
   const { action, error } = resolveAction(raw.do, options, others);
   return {
-    thought: cleanSpeech(raw.thought, 180),
-    say: readSay(raw.say, { people: others, replyTo }),
+    thought: inLanguage(cleanSpeech(raw.thought, 180)),
+    say: readSay(raw.say, { people: others, replyTo, self, language }),
     action,
     actionError: error ?? null,
-    goal: cleanSpeech(raw.goal, 120),
+    goal: inLanguage(cleanSpeech(raw.goal, 120)),
     feel: readFeelings(raw.feel, others, selfId),
-    opinion: cleanSpeech(raw.opinion, 120),
-    remember: cleanSpeech(raw.remember, 160),
-    bio: cleanSpeech(raw.bio, 200),
+    opinion: inLanguage(cleanSpeech(raw.opinion, 120)),
+    remember: inLanguage(cleanSpeech(raw.remember, 160)),
+    bio: inLanguage(cleanSpeech(raw.bio, 200)),
     follow: typeof raw.follow === "boolean" ? raw.follow : null,
   };
 }

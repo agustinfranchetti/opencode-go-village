@@ -27,7 +27,7 @@ Tunable data lives in `src/shared/content.js`. The browser imports the same file
 ```
 src/shared/content.js rng.js
 src/sim/world/    World.js worldgen.js path.js sites.js
-src/sim/          Sim.js Citizen.js tasks.js instinct.js Construction.js Stock.js
+src/sim/          Sim.js Citizen.js tasks.js instinct.js Construction.js Stock.js Avatar.js
 src/sim/society/  Society.js Climate.js Wildlife.js
 src/mind/         catalog.js wires.js Gateway.js Budget.js parse.js prompts.js Mind.js MockGateway.js personas.js
 src/divine/       powers.js interpret.js RivalGod.js
@@ -36,7 +36,7 @@ src/store/        Store.js
 src/config.js src/index.js scripts/
 public/index.html public/css/ public/js/main.js net.js i18n.js ui/
 public/js/render/ view.js terrain.js buildings.js nodes.js sky.js camera.js
-public/js/actors/ villagers.js animals.js effects.js bubbles.js
+public/js/actors/ villagers.js animals.js avatar.js effects.js bubbles.js
 test/
 ```
 
@@ -179,14 +179,46 @@ patch, every key optional:
 Event types: `say {from,to,text,tone}`, `thought {from,text}`, `goal {from,text}`, `task {from,action,label}`, `ate {from,item}`, `gathered {from,item,amount}`, `site {building,kind,name,by}`, `built {building,kind,name,by}`, `destroyed {kind,name}`, `trade {from,name,work,founded}`, `proposal {id,text,effect,by}`, `vote {proposal,from,stance}`, `law {id,text,effect,by}`, `rejected {id,text}`, `repealed {id,text}`, `prayer {from,text}`, `power {by,power,params,ok,affected}`, `rival {text,to}`, `attack {kind,target}`, `killed {kind,by}`, `died {from,cause}`, `revived {from}`, `arrived {from}`, `bond {a,b,kind:"friend"|"rival"|"love"}`, `weather {weather}`, `season {season}`, `day {day}`, `gift {from,to,item,amount}`, `mind {modelId,state}`.
 `from`, `to`, `by` are ids; the client resolves names, and every event also carries `fromName`/`toName`/`byName` where relevant so history survives removals.
 
+## Avatar: the player inside the world
+
+`src/sim/Avatar.js`: `createAvatar(sim) -> avatar`, available as `sim.avatar`.
+
+```js
+avatar.active avatar.form ("human"|"giant"|"light") avatar.name avatar.x avatar.y avatar.facing avatar.moving avatar.carry
+avatar.enter({x,y,form,name}) avatar.leave()
+avatar.input({dx,dy,run})            // desired direction in world axes, length <= 1; the sim moves and collides it
+avatar.act({kind, target, item, amount, text}) -> {ok, reason}
+avatar.update(dt) snapshot() serialize() hydrate()
+```
+`human` collides like a villager. `giant` is 4 times taller and wades through water. `light` floats and ignores collisions.
+
+Acts need range (3 tiles, 6 as giant): `talk {target,text}`, `shout {text}` (radius 14), `give {target,item,amount}`, `bless {target}`, `strike {target}` (hurts, terrifies witnesses), `comfort {target}`, `help {target: building}` (adds labor), `gather {target: node}`, `lead {target}` (villager follows until released), `release {target}`, `kneel`, `dance` (nearby villagers may join).
+
+Villagers perceive the avatar. Each citizen has `belief: {faith 0..1, fear 0..1, seen: count, opinion: string}`. The first sighting is an event. While the avatar is within 8 tiles and visible they react by belief and personality: `stare`, `greet`, `kneel`, `follow`, `flee`, `ignore`. They turn their head and body toward the avatar. `giant` and `light` leave no doubt that this is a god. `human` is a stranger until a miracle happens nearby. Powers used within sight of villagers move faith and fear according to whether they help or harm, and villagers remember and gossip about it.
+
+`sim.playerSay(toId, text)` is what `talk` calls. The villager stops, faces the avatar and answers. The mind treats it as top priority, answers in about one model call, remembers it, and may obey, refuse, bargain or ask for something. The reply may include `do`. With no model a local reply that depends on belief, needs and current task is used. The player can also talk to a villager from the sky; then the villager hears a voice.
+
+Citizen reaction appears in tickState as `react`: one of the words above or null. tickState also has `avatar: {active, form, name, x, y, facing, moving, act, carry}`. Snapshot has `avatar`.
+
+HTTP: `POST /api/avatar {enter|leave|act}`. WebSocket client to server: `{type:"avatar", data:{dx,dy,run}}` at up to 20 per second.
+Events: `avatar {state:"enter"|"leave", form}`, `sighting {from, first}`, `react {from, react}`, `playerSay {to, text}`, `avatarAct {kind, target, ok}`. Replies arrive as `say {from, to:"player", text, tone}`.
+
 ## Renderer (`public/js/render`, `public/js/actors`)
 
 ```js
 createView(container) -> view
 view.init(snapshot) view.tick(tickState) view.patch(patch) view.event(event)
+view.setMode("god" | {follow:id} | {eyes:id} | "avatar")       // smooth transitions between all of them
+view.mode
 view.setTool({kind:"select"} | {kind:"brush", radius, color} | {kind:"ghost", building} | {kind:"grab"})
 view.on("pick", ({citizen, building, node, animal, x, y, screen}) => …)
-view.on("hover", …) view.on("drop", ({citizen, x, y}) => …)
-view.focus(id | {x,y}) view.follow(id|null) view.select(id|null) view.setQuality("low"|"high") view.dispose()
+view.on("hover", …) view.on("drop", ({citizen, x, y}) => …) view.on("mode", …)
+view.on("move", ({dx,dy,run}) => …)                             // avatar input in world axes, already camera-relative
+view.focus(id | {x,y}) view.select(id|null) view.setQuality("low"|"medium"|"high") view.dispose()
+view.nearestTarget() -> {citizen|building|node, distance}|null  // what the avatar is facing
 ```
-Orthographic isometric camera with pan, wheel or pinch zoom, and 90 degree rotation. `actors/*` export factories taking `{scene, heightAt, camera, quality}` and returning `{init, tick, patch?, event?, update(dt, state), pick(raycaster), dispose}`.
+Perspective camera. `god`: orbit, pan, tilt and zoom from high above down to rooftop level, terrain-aware, Manor Lords feel. `follow`: over-the-shoulder on a villager. `eyes`: first person from the villager's head, own body hidden. `avatar`: third person behind the avatar, WASD plus mouse look, wheel to first person.
+
+`actors/*` export factories taking `{scene, heightAt, camera, quality}` and returning `{init, tick, patch?, event?, update(dt, state), pick(raycaster), dispose}`. `actors/avatar.js` renders the three forms.
+
+Look: stylised high quality, not flat placeholder art. Dynamic sun and moon with soft shadows, sky dome, volumetric-feeling fog, bloom, animated water with shoreline foam, instanced wind-blown grass and foliage, lit windows and fires at night, smoke, rain, snow, lightning. Target 60 fps on a normal laptop at `high`, playable on integrated graphics at `low`, with automatic quality fallback.

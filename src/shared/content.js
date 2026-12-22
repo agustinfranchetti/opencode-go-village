@@ -129,3 +129,11 @@ export const POWERS = {
 };
 export const POWER_IDS = Object.keys(POWERS);
 export const TERRAFORM_MODES = ["raise", "lower", "water", "land", "sand", "fertile", "rock"];
+
+export const AVATAR_FORMS = {
+  human: { height: 1, speed: 3.2, run: 5.5, reach: 3, collides: true },
+  giant: { height: 4, speed: 6, run: 10, reach: 6, collides: false },
+  light: { height: 1.6, speed: 6, run: 12, reach: 5, collides: false },
+};
+export const AVATAR_ACTS = ["talk", "shout", "give", "bless", "strike", "comfort", "help", "gather", "lead", "release", "kneel", "dance"];
+export const REACTIONS = ["stare", "greet", "kneel", "follow", "flee", "ignore"];

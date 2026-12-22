@@ -17,6 +17,7 @@
     "history": "node scripts/history.js"
   },
   "dependencies": {
+    "three": "^0.188.0",
     "ws": "^8.18.0"
   }
 }

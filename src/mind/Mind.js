@@ -1,8 +1,10 @@
+import { DAY_SECONDS } from "../shared/content.js";
 import { createRng } from "../shared/rng.js";
-import { onlyAsks, readOrder } from "../divine/orders.js";
+import { onlyAsks, readOrder, settleOrder } from "../divine/orders.js";
 import { feasible } from "../sim/tasks.js";
 import { styleFor } from "../sim/identity.js";
 import { answerPlayer as deliverAnswer } from "../sim/playertalk.js";
+import { cannotLine, joinCall } from "../sim/replies.js";
 import { NAMES, t as phrase } from "../sim/text.js";
 import { modelById } from "./catalog.js";
 import { improvise, knowsThread } from "./folk.js";
@@ -14,8 +16,7 @@ const TICK_MS = 120;
 const HEARING = 9;
 const MIN_PLAN_MS = 16_000;
 const MAX_PLAN_MS = 8 * 60_000;
-const TALK_FIRST_TRY_MS = 11_000;
-const TALK_SECOND_TRY_MS = 8_000;
+const TALK_TRIES_MS = [11_000, 8_000];
 const LOG_LIMIT = 24;
 const CROWD_LINES = 220;
 const MAX_PLANS_IN_FLIGHT = 4;
@@ -63,8 +64,9 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
 
   function chooseModel(citizen, purpose, exclude = null) {
     const size = { chars: 5200, maxTokens: ANSWER_TOKENS[purpose] };
-    const picked = gateway.pickModel(citizen.modelId, purpose, size, { exclude });
-    if (!picked) return null;
+    const own = gateway.pickModel(citizen.modelId, purpose, size, { exclude });
+    if (!own) return null;
+    const picked = purpose === "reply" ? gateway.everydayModel?.(own, purpose, size, indexOfCitizen(citizen.id)) ?? own : own;
     return gateway.canThink(picked, purpose, size).ok ? picked : null;
   }
 
@@ -97,6 +99,11 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     const people = [{ id: citizen.id, name: citizen.name }, ...scene.people.filter((person) => person.alive)];
     const reply = parseReply(answer.text, { options: scene.options, people, selfId: citizen.id, replyTo, acceptProse, language: spoken });
     if (!reply) throw new Error("unreadable answer");
+    const lentMind = modelId === citizen.modelId ? null : modelById(modelId)?.name ?? modelId;
+    if ((citizen.lentMind ?? null) !== lentMind) {
+      citizen.lentMind = lentMind;
+      sim.touch?.(citizen);
+    }
     const { lines } = headOf(citizen.id);
     if (reply.thought && soundsLike(reply.thought, lines)) reply.thought = "";
     if (reply.say && (purpose === "plan" || purpose === "reply") && soundsLike(reply.say.text, lines)) reply.say = null;
@@ -168,6 +175,10 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     return sim.startTask(citizen, action, "mind");
   }
 
+  function carryErrand(citizen, action, text) {
+    headOf(citizen.id).errand = action?.action === "talk" && action.to ? { to: action.to, text, t: sim.time } : null;
+  }
+
   function hear(event) {
     const citizen = sim.citizen(event.to);
     if (!alive(citizen)) return;
@@ -192,43 +203,57 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     };
     const scene = sceneFor(citizen, "talk", { dialogue });
     scene.me.sleeping ||= Boolean(citizen.playerTalk?.wasAsleep);
-    addRequestedOption(scene, citizen, text);
+    if (!isLive()) addRequestedOption(scene, citizen, text);
 
-    let reply = null;
     let trouble = gateway.status?.().mode === "live" ? "models" : null;
     const first = chooseModel(citizen, "talk");
     if (trouble && !first && gateway.canThink(citizen.modelId, "talk", { chars: 5200, maxTokens: ANSWER_TOKENS.talk }).reason === "hourly_cap") trouble = "budget";
-    for (const [attempt, timeoutMs] of [TALK_FIRST_TRY_MS, TALK_SECOND_TRY_MS].entries()) {
-      const modelId = attempt === 0 ? first : chooseModel(citizen, "talk", first) ?? first;
-      if (!modelId || reply) break;
-      try {
-        reply = await consult(citizen, "talk", scene, { modelId, timeoutMs, retries: 0, replyTo: "player", acceptProse: true });
-        if (!reply.say) reply = null;
-      } catch {
-        reply = null;
-      }
-      if (!isCurrent(citizen, token)) {
-        stats.discarded++;
-        return;
-      }
-    }
+    let reply = await consultTwice(citizen, "talk", scene, token, first, { replyTo: "player", acceptProse: true }, (answer) => answer.say);
+    if (!isCurrent(citizen, token)) return void stats.discarded++;
     finish(citizen, token);
     if (citizen.playerTalk?.answered) return void stats.discarded++;
-    if (reply) trouble = null;
+    if (reply) trouble = isLive() ? null : "offline";
+    const deed = reply ? settle(citizen, reply) : null;
+    if (!reply && isLive()) addRequestedOption(scene, citizen, text);
     reply ??= improviseReply(scene, citizen, "player");
     head.moment = null;
     head.nextPlanAt = Math.max(head.nextPlanAt, now() + 12_000);
     stats.talks++;
     applyInnerLife(citizen, reply);
-    const line = reply.say?.text || "…";
+    const line = [reply.say?.text || "…", deed?.excuse].filter(Boolean).join(" ");
     noteLine(head, "me", line);
     rememberOwnLine(head, line);
-    const action = reply.follow === false ? { release: true } : reply.follow === true ? { action: "go", place: "player" } : reply.action;
+    const action = reply.follow === false ? { release: true } : reply.follow === true ? { action: "go", place: "player" } : deed ? deed.action : reply.action;
+    if (isLive()) for (const other of joinCall(sim, text, action)) act(other, action.place === "player" ? { ...action, seconds: 40 } : action);
     const waiting = Boolean(citizen.playerTalk);
     deliverAnswer(sim, citizen, line, reply.say?.tone ?? "neutral", action ?? null, trouble ? { scripted: trouble } : {});
+    carryErrand(citizen, action, text);
     if (waiting || !action) return;
     if (action.release) citizen.followingPlayer = false;
     else act(citizen, action);
+  }
+
+  const isLive = () => gateway.status?.().mode !== "mock";
+
+  async function consultTwice(citizen, purpose, scene, token, first, options, accept = () => true) {
+    for (const [attempt, timeoutMs] of TALK_TRIES_MS.entries()) {
+      const modelId = attempt === 0 ? first : chooseModel(citizen, purpose, first) ?? first;
+      if (!modelId) return null;
+      try {
+        const reply = await consult(citizen, purpose, scene, { modelId, timeoutMs, retries: 0, ...options });
+        if (accept(reply)) return reply;
+      } catch {}
+      if (!isCurrent(citizen, token)) return null;
+    }
+    return null;
+  }
+
+  function settle(citizen, { action, unlisted }) {
+    if (!action && !unlisted) return { action };
+    const wanted = action ?? settleOrder(sim, unlisted);
+    const { action: id, ...params } = wanted;
+    const able = feasible(sim, citizen, { action: id, params });
+    return able.ok ? { action: wanted } : { action: null, excuse: cannotLine(sim, citizen, able.reason) };
   }
 
   function addRequestedOption(scene, citizen, text) {
@@ -260,21 +285,21 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
     const scene = sceneFor(citizen, "whisper", {
       dialogue: { with: { id: "player", name: whisper.byName ?? "" }, channel: "voice", form: "light", turns: head.log.slice(-8), heard: whisper.text },
     });
-    addRequestedOption(scene, citizen, whisper.text);
-    let reply = null;
-    try {
-      if (modelId) reply = await consult(citizen, "whisper", scene, { modelId, retries: 0 });
-    } catch {
-      reply = null;
-    }
+    if (!isLive()) addRequestedOption(scene, citizen, whisper.text);
+    let reply = await consultTwice(citizen, "whisper", scene, token, modelId, {});
     if (!isCurrent(citizen, token)) return void stats.discarded++;
+    const deed = reply ? settle(citizen, reply) : null;
+    if (!reply && isLive()) addRequestedOption(scene, citizen, whisper.text);
     reply ??= improviseReply(scene, citizen, null);
+    if (deed?.excuse) reply.thought = `${reply.thought ?? ""} ${deed.excuse}`.trim();
     finish(citizen, token);
     noteLine(head, "them", whisper.text);
     head.nextPlanAt = Math.max(head.nextPlanAt, now() + 12_000);
     stats.whispers++;
     applyInnerLife(citizen, reply);
-    act(citizen, reply.action);
+    const action = deed ? deed.action : reply.action;
+    carryErrand(citizen, action, whisper.text);
+    act(citizen, action);
   }
 
   function limitOf(talk) {
@@ -314,6 +339,7 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
 
   function sceneOfTalk(citizen, talk) {
     const other = sim.citizen(talk.a === citizen.id ? talk.b : talk.a);
+    const { errand } = headOf(citizen.id);
     const turns = talk.turns.map((turn) => ({ who: turn.from === citizen.id ? "me" : "them", text: turn.text }));
     return sceneFor(citizen, "reply", {
       dialogue: {
@@ -324,6 +350,7 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
         closing: talk.turns.length >= limitOf(talk) - 1,
         topic: talk.topic ?? null,
         opener: talk.a === citizen.id,
+        errand: errand?.to === other.id && !turns.some((turn) => turn.who === "me") && sim.time - errand.t < DAY_SECONDS / 2 ? errand.text : "",
         work: talk.topic === "teach" ? NAMES[spoken].work[talk.work] ?? "" : "",
         third: talk.third ? sim.citizen(talk.third)?.name ?? "" : "",
       },
@@ -555,6 +582,9 @@ export function createMind({ gateway, budget, language = "es", now = Date.now } 
   }
 
   return {
+    get live() {
+      return isLive();
+    },
     attach(target) {
       sim = target;
       spoken = sim.language ?? spoken;

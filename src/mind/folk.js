@@ -161,7 +161,8 @@ function createVoice(scene, rng) {
 
   function pick(list, extra) {
     const fresh = list.filter((line) => !spoken.includes(gist(inflect(line, me.gender))));
-    const line = fill(rng.pick(fresh.length ? fresh : list), extra);
+    const staleness = (line) => spoken.lastIndexOf(gist(inflect(line, me.gender)));
+    const line = fill(fresh.length ? rng.pick(fresh) : list.toSorted((a, b) => staleness(a) - staleness(b))[0], extra);
     spoken += `\n${fold(line)}`;
     return line.replace(/(^|[.!?…] +)([a-záéíóúñ])/g, (match, lead, letter) => lead + letter.toUpperCase());
   }
@@ -346,7 +347,7 @@ function answerPlayer(scene, rng) {
         return [pick(voice.slots.task ? talk.doing : talk.idle, extra)];
       case "recall": {
         const earlier = recallFor(heard, dialogue.turns);
-        return [earlier ? pick(talk.recall, { ...extra, earlier: earlier.text.replace(/[.!?]+$/, "").slice(0, 90) }) : pick(talk.recallNothing)];
+        return [earlier ? pick(talk.recall, { ...extra, earlier: earlier.text.replace(/\.+$/, "").slice(0, 90) }) : pick(talk.recallNothing)];
       }
       case "statement":
         return [pick(reverent ? talk.statementGod : talk.statement, extra)];

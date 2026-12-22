@@ -70,6 +70,7 @@ function buildRoutes(host) {
     "POST /api/attend": (body) => host.attend(body),
     "POST /api/god/chat": (body) => host.rivalChat(body),
     "POST /api/god/settings": (body) => host.rivalSettings(body),
+    "POST /api/budget": (body) => host.setBudget(body),
     "POST /api/sim": (body) => host.setSim(body),
     "POST /api/reset": (body) => host.reset(body),
     "POST /api/avatar": (body) => host.avatar(body),

@@ -1,4 +1,4 @@
-import { ACTIONS, BUILDINGS, CARRY_LIMIT, DAY_SECONDS, FOOD_ITEMS, LAW_EFFECTS, NEEDS, TONES } from "../shared/content.js";
+import { ACTIONS, BUILDINGS, CARRY_LIMIT, DAY_SECONDS, FOOD_ITEMS, ITEMS, LAW_EFFECTS, NEEDS, TONES, WORK_KINDS } from "../shared/content.js";
 import { theName } from "../sim/grammar.js";
 import { NAMES, firstName, nameOf, t as phrase } from "../sim/text.js";
 import { describe } from "./personas.js";
@@ -215,6 +215,12 @@ export function buildScene(sim, citizen, { kind, language, dialogue = null, mome
   };
 }
 
+const DEEDS = [
+  `build (kind: ${Object.keys(BUILDINGS).join("|")}; name)`, "help_build (site)", "gather (item: wood|stone|berries|fish|meat)", `give (to, item: ${Object.keys(ITEMS).join("|")}, amount)`,
+  "talk (to)", "heal (to)", "teach (to)", "go (place, or home|center|lake|forest|hill|beach)", "propose (text)", `found_trade (name, work: ${WORK_KINDS.join("|")})`,
+  "eat", "sleep", "farm", "cook", "pray", "celebrate", "defend", "relax", "wander",
+].join(", ");
+
 const TEXT = {
   es: {
     who: ({ me }) => `Sos ${me.name}, ${me.age} años, habitante de un pueblo chico entre un bosque y un lago. Todo esto es tu vida real: no conocés otra.`,
@@ -230,6 +236,7 @@ const TEXT = {
       say: `"say":{"to":"id","text":"lo que decís en voz alta, 1 o 2 frases","tone":"${TONES.join("|")}"}`,
       sayPlayer: `"say":{"text":"tu respuesta, 1 a 3 frases","tone":"${TONES.join("|")}"}`,
       do: `"do":{"n":número de la lista}`,
+      doAsked: `"do":{"n":número de la lista} o {"action":"…", más sus datos}`,
       thought: `"thought":"lo que pensás y no decís, 1 frase"`,
       goal: `"goal":"tu objetivo de estos días, si cambió"`,
       feel: `"feel":{"id":-0.2 a 0.2}`,
@@ -240,10 +247,11 @@ const TEXT = {
       bio: `"bio":"tu historia en 1 frase, con un detalle raro y concreto"`,
     },
     extras: "Si la opción pide un texto o un nombre, agregalo: {\"n\":7,\"text\":\"…\",\"name\":\"…\"}.",
+    beyond: `Lo que te piden puede no estar en la lista. Si lo vas a hacer igual, escribilo en "do" con una de estas acciones: ${DEEDS}. En "to" va el nombre de la persona y en "place" o "site" el nombre del lugar.`,
     now: ({ village }) => `AHORA: día ${village.day}, ${village.hour} h${village.isNight ? " (noche)" : ""}, ${village.seasonName}, ${village.weatherName}.`,
     hindrance: "Lo que te pide no se puede ahora", story: "LO QUE SE VIVIÓ EN EL PUEBLO", heart: "Quien te conoce diría que", pursuit: "Lo que perseguís", nextStep: "te falta", together: (name, married) => (married ? `Te casaste con ${name}.` : `${name} es tu pareja.`), offspring: "Tus hijos", folks: "Tus padres", young: "Todavía sos un chico: hablás, jugás y preguntás como chico.", back: "Moriste y volviste. Nadie sabe explicarlo, vos tampoco.", ailing: "está mal de salud",
     body: "VOS", mood: "ánimo", doing: "Estás", idle: "sin nada entre manos", sleeping: "Estabas durmiendo.", carrying: "Llevás", home: "Tu casa", noHome: "No tenés casa.", trade: "Tu oficio",
-    goal: "Tu objetivo", at: "Lugar", skills: "Se te da bien", shortages: "Falta", asked: "lo que te pide", failure: "Lo último que intentaste falló", hurt: "Tenés heridas.", divineTask: "Es un mandato divino: no podés soltarlo.",
+    goal: "Tu objetivo", at: "Lugar", skills: "Se te da bien", shortages: "Falta", failure: "Lo último que intentaste falló", hurt: "Tenés heridas.", divineTask: "Es un mandato divino: no podés soltarlo.",
     village: "PUEBLO", people: "personas", food: "porciones de comida", foodLow: "ALCANZA PARA MENOS DE UN DÍA", wood: "madera", stone: "piedra", sites: "En obra", places: "Hay", laws: "Leyes", proposals: "Se vota",
     threat: ({ village }) => `PELIGRO: ${village.threat.name} a ${village.threat.distance} pasos.`,
     near: "GENTE CERCA O CONOCIDA", steps: (n) => (n === 1 ? "a 1 paso" : `a ${n} pasos`), busy: "ahora", far: "lejos", partner: "CON QUIÉN HABLÁS", lastTold: "la última vez te dijo", yours: "Para vos", friend: "amistad", rival: "rivalidad", love: "tu pareja", like: "te cae bien", dislike: "te cae mal", unknown: "apenas se conocen", dead: "murió", hungry: "tiene hambre", wounded: "tiene heridas graves",
@@ -266,11 +274,12 @@ const TEXT = {
     history: "LO QUE YA HABLARON", said: "Vos", them: "Te dijo", they: "Dijo", heardNow: "TE DICE AHORA", facing: "Tenés enfrente a",
     moment: "RECIÉN PASÓ", already: "YA LO DIJISTE O PENSASTE (no lo repitas)",
     asks: {
-      talk: "Contestale ya, como quien sos. Reaccioná a lo que dijo de verdad, no en general; si pregunta por algo que ya hablaron o que recordás, usalo. Que se note si tenés hambre, sueño o miedo. Podés obedecer, negarte, regatear, mentir, bromear o pedir algo a cambio. Si aceptás hacer algo de la lista, poné su número en \"do\"; si no está, decí que no podés. Si te negás o ponés una condición, no pongas \"do\".",
+      talk: "Contestale ya, como quien sos. Reaccioná a lo que dijo de verdad, no en general; si pregunta por algo que ya hablaron o que recordás, usalo. Que se note si tenés hambre, sueño o miedo. Podés obedecer, negarte, regatear, mentir, bromear o pedir algo a cambio. Si te pide que hagas algo y aceptás, ponelo en \"do\", y que sea justo eso. Si pregunta, comenta, te cuenta algo o te pide que NO hagas algo, no pongas \"do\" por eso. Si te negás o ponés una condición, tampoco. Si te pide algo que nadie podría hacer acá, decí por qué.",
       reply: "Seguí la charla: contestá a lo último, sumá algo tuyo y no repitas. Si no queda nada por decir, despedite.",
       open: "Empezá la charla con algo concreto que te importe ahora: un plan, un chisme, un reproche, una duda, un chiste.",
+      errand: (words) => `Viniste a verle porque te lo pidieron con estas palabras: ${quote(words)}. Empezá por eso: hacé el encargo o pasale el mensaje a tu manera.`,
       close: "Es tu última frase en esta charla: cerrala.",
-      whisper: "Solo vos escuchaste esas palabras, dentro de tu cabeza. ¿Qué pensás y qué hacés?",
+      whisper: "Solo vos escuchaste esas palabras, dentro de tu cabeza. ¿Qué pensás y qué hacés? Si te mandan a hacer algo y vas a obedecer, ponelo en \"do\", y que sea justo eso. Una pregunta, un comentario o un pedido de NO hacer algo no llevan \"do\".",
       plan: "¿Qué hacés ahora y por qué? Elegí según tu carácter, tus necesidades y lo que le falta al pueblo. Si ya estás en algo que vale la pena, no pongas \"do\". Usá \"say\" solo si tenés a alguien cerca y algo para decirle.",
     },
   },
@@ -288,6 +297,7 @@ const TEXT = {
       say: `"say":{"to":"id","text":"what you say out loud, 1 or 2 sentences","tone":"${TONES.join("|")}"}`,
       sayPlayer: `"say":{"text":"your answer, 1 to 3 sentences","tone":"${TONES.join("|")}"}`,
       do: `"do":{"n":number from the list}`,
+      doAsked: `"do":{"n":number from the list} or {"action":"…", plus its details}`,
       thought: `"thought":"what you think but don't say, 1 sentence"`,
       goal: `"goal":"your aim these days, if it changed"`,
       feel: `"feel":{"id":-0.2 to 0.2}`,
@@ -298,10 +308,11 @@ const TEXT = {
       bio: `"bio":"your past in 1 sentence, with one odd, concrete detail"`,
     },
     extras: "If an option needs a text or a name, add it: {\"n\":7,\"text\":\"…\",\"name\":\"…\"}.",
+    beyond: `What they ask may not be on the list. If you will do it anyway, write it in "do" with one of these actions: ${DEEDS}. "to" takes the person's name, "place" or "site" the name of the place.`,
     now: ({ village }) => `NOW: day ${village.day}, ${village.hour}:00${village.isNight ? " (night)" : ""}, ${village.seasonName}, ${village.weatherName}.`,
     hindrance: "What they ask cannot be done right now", story: "WHAT THE VILLAGE LIVED THROUGH", heart: "Those who know you would say", pursuit: "What you are after", nextStep: "still to do", together: (name, married) => (married ? `You are married to ${name}.` : `${name} is your partner.`), offspring: "Your children", folks: "Your parents", young: "You are still a child: you talk, play and ask like one.", back: "You died and came back. Nobody can explain it, least of all you.", ailing: "is unwell",
     body: "YOU", mood: "mood", doing: "Doing", idle: "nothing in particular", sleeping: "You were asleep.", carrying: "Carrying", home: "Your home", noHome: "You have no home.", trade: "Your trade",
-    goal: "Your aim", at: "Place", skills: "You're good at", shortages: "Lacking", asked: "what they ask", failure: "The last thing you tried failed", hurt: "You are wounded.", divineTask: "It is a divine command: you cannot drop it.",
+    goal: "Your aim", at: "Place", skills: "You're good at", shortages: "Lacking", failure: "The last thing you tried failed", hurt: "You are wounded.", divineTask: "It is a divine command: you cannot drop it.",
     village: "VILLAGE", people: "people", food: "portions of food", foodLow: "LESS THAN A DAY'S WORTH", wood: "wood", stone: "stone", sites: "Being built", places: "There is", laws: "Laws", proposals: "Up for vote",
     threat: ({ village }) => `DANGER: ${village.threat.name} ${village.threat.distance} steps away.`,
     near: "PEOPLE NEARBY OR KNOWN", steps: (n) => (n === 1 ? "1 step away" : `${n} steps away`), busy: "now", far: "far", partner: "YOU ARE TALKING WITH", lastTold: "last time they told you", yours: "To you", friend: "friend", rival: "rival", love: "your partner", like: "you like them", dislike: "you dislike them", unknown: "you barely know each other", dead: "died", hungry: "is hungry", wounded: "is badly hurt",
@@ -324,20 +335,21 @@ const TEXT = {
     history: "WHAT YOU TWO SAID BEFORE", said: "You", them: "They told you", they: "They said", heardNow: "THEY SAY NOW", facing: "In front of you is",
     moment: "JUST HAPPENED", already: "ALREADY SAID OR THOUGHT (don't repeat it)",
     asks: {
-      talk: "Answer right now, as who you are. React to what was really said, not in general; if they ask about something you two discussed or you remember, use it. Let hunger, tiredness or fear show. You may obey, refuse, bargain, lie, joke or ask for something in return. If you agree to do something on the list, put its number in \"do\"; if it isn't there, say you can't. If you refuse or set a condition, leave \"do\" out.",
+      talk: "Answer right now, as who you are. React to what was really said, not in general; if they ask about something you two discussed or you remember, use it. Let hunger, tiredness or fear show. You may obey, refuse, bargain, lie, joke or ask for something in return. If they ask you to do something and you agree, put it in \"do\", and make it exactly that. If they ask a question, remark, tell you something or ask you NOT to do something, leave \"do\" out. If you refuse or set a condition, leave it out too. If they ask for something nobody could do here, say why.",
       reply: "Carry on the conversation: answer the last line, add something of your own, don't repeat. If nothing is left to say, say goodbye.",
       open: "Start the conversation with something concrete you care about now: a plan, gossip, a complaint, a doubt, a joke.",
+      errand: (words) => `You came to see them because you were asked to, in these words: ${quote(words)}. Start with that: do the errand or pass on the message in your own way.`,
       close: "This is your last line in this conversation: wrap it up.",
-      whisper: "Only you heard those words, inside your head. What do you think and what do you do?",
+      whisper: "Only you heard those words, inside your head. What do you think and what do you do? If they tell you to do something and you will obey, put it in \"do\", and make it exactly that. A question, a remark or a request NOT to do something takes no \"do\".",
       plan: "What do you do now, and why? Choose from your character, your needs and what the village lacks. If you're already doing something worthwhile, leave \"do\" out. Use \"say\" only if someone is near and you have something to tell them.",
     },
   },
 };
 
 const FIELDS = {
-  talk: ["sayPlayer", "do", "follow", "thought", "feelPlayer", "opinion", "remember"],
+  talk: ["sayPlayer", "doAsked", "follow", "thought", "feelPlayer", "opinion", "remember"],
   reply: ["say", "thought", "feel"],
-  whisper: ["thought", "do", "goal", "feelPlayer", "opinion"],
+  whisper: ["thought", "doAsked", "goal", "feelPlayer", "opinion"],
   plan: ["thought", "do", "say", "goal", "feel"],
 };
 
@@ -359,7 +371,8 @@ export function renderSystem(scene) {
     "",
     `${text.format} ${scene.kind === "talk" || scene.kind === "reply" ? text.mustSay : text.free}`,
     `{${fields.map((field) => text.fields[field]).join(",")}}`,
-    fields.includes("do") ? text.extras : "",
+    fields.includes("do") || fields.includes("doAsked") ? text.extras : "",
+    fields.includes("doAsked") ? text.beyond : "",
   ].join("\n").trim();
 }
 
@@ -439,7 +452,9 @@ export function renderUser(scene) {
   const { dialogue, people, village, me } = scene;
   const brief = scene.kind === "reply";
   const partner = dialogue ? people.find((person) => person.id === dialogue.with.id) : null;
-  const shown = people.filter((person) => person.alive ? person !== partner && (person.distance <= NEAR || person.known) : person.known).slice(0, brief ? 5 : MAX_PEOPLE);
+  const heard = dialogue?.with.id === "player" ? essence(dialogue.heard).split(" ") : [];
+  const named = people.filter((person) => heard.includes(essence(firstName(person.name))));
+  const shown = [...new Set([...named, ...people.filter((person) => person.alive ? person !== partner && (person.distance <= NEAR || person.known) : person.known)])].slice(0, brief ? 5 : MAX_PEOPLE + named.length);
   const spokenNow = dialogue ? dialogue.turns.map((turn) => essence(turn.text)).filter((line) => line.length > 3) : [];
   const memories = scene.memories.filter((memory) => !(memory.day === village.day && spokenNow.some((line) => essence(memory.text).includes(line.slice(0, 120))))).slice(brief ? -6 : -12);
   const lines = [
@@ -455,7 +470,7 @@ export function renderUser(scene) {
     me.belief.opinion && dialogue?.with.id !== "player" && (me.belief.seen > 0 || scene.kind !== "reply") ? `${text.belief}: ${plain(me.belief.opinion, 140)}` : "",
     scene.moment ? `${text.moment}: ${plain(scene.moment, 200)}` : "",
     scene.hindrance ? `${text.hindrance}: ${lower(scene.hindrance.label)} (${scene.hindrance.reason}).` : "",
-    !brief && scene.options.length ? `${text.options}:\n${scene.options.map((option, i) => `${describeOption(option, i + 1, text)}${option === scene.requested ? ` <- ${text.asked}` : ""}`).join("\n")}` : "",
+    !brief && scene.options.length ? `${text.options}:\n${scene.options.map((option, i) => `${describeOption(option, i + 1, text)}`).join("\n")}` : "",
   ];
   if (dialogue) {
     const fromPlayer = dialogue.with.id === "player";
@@ -468,7 +483,7 @@ export function renderUser(scene) {
   }
   const already = [...new Set(scene.recentLines)].filter((line) => !spokenNow.includes(essence(line))).slice(-5);
   if (already.length) lines.push(`${text.already}: ${already.map((line) => quote(line, 110)).join(" ")}`);
-  const ask = scene.kind === "reply" ? (dialogue.closing ? text.asks.close : dialogue.heard ? text.asks.reply : text.asks.open) : text.asks[scene.kind];
+  const ask = scene.kind === "reply" ? (dialogue.closing ? text.asks.close : dialogue.errand ? text.asks.errand(dialogue.errand) : dialogue.heard ? text.asks.reply : text.asks.open) : text.asks[scene.kind];
   lines.push("", ask);
   return lines.filter((line, i) => line || i === lines.length - 2).join("\n");
 }

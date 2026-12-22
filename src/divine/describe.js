@@ -39,6 +39,18 @@ export function buildingLabel(kind, language, name) {
   return `${FEMININE.has(kind) ? "una" : "un"} ${word}`;
 }
 
+const pluralOf = {
+  es: (word) => word.replace(/^\S+/, (noun) => (/[aeo]$/.test(noun) ? `${noun}s` : `${noun.replace(/[íéóá](?=\p{L}$)/u, (vowel) => ({ í: "i", é: "e", ó: "o", á: "a" })[vowel])}es`)),
+  en: (word) => `${word}${/ch$/.test(word) ? "es" : "s"}`,
+};
+
+export function buildingsLabel(kind, count, language) {
+  const l = lang(language);
+  return count === 1 ? buildingLabel(kind, l) : `${count} ${pluralOf[l](NAMES[l].buildings[kind] ?? kind)}`;
+}
+
+export const nodesLabel = (kind, count, language) => (count === 1 ? NODES[lang(language)][kind][0] : `${count > 1 ? `${count} ` : ""}${NODES[lang(language)][kind][1]}`);
+
 export function animalLabel(kind, count, language) {
   const l = lang(language);
   if (count === 1 && ANIMAL_KINDS[kind]) return l === "en" ? `a ${kind}` : `${kind === "sheep" || kind === "chicken" ? "una" : "un"} ${NAMES.es.animals[kind]}`;

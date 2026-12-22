@@ -25,7 +25,9 @@ const TEXT = {
     total: (good, all, usd) => `Contestaron ${good} de ${all}. Costo total: US$ ${usd}`,
     ready: "Listo. Ahora: npm start",
     some: "Alcanza para jugar: los aldeanos de los modelos que fallaron piensan con otro. Ahora: npm start",
-    exclude: (ids) => `Si querés usar solo los que funcionan, poné en .env:\n  MODELS=${ids}`,
+    exclude: (ids) => `Tu clave no puede usar los que faltan. Para dejarlos afuera, poné en .env:\n  MODELS=${ids}`,
+    passing: "Las fallas parecen pasajeras: no hace falta cambiar nada.",
+    stopped: "en pausa: el motivo está abajo",
     none: "No contestó ninguno. Revisá lo de arriba y volvé a correr: npm run models:check",
     scoped: "Con Token Pass conviene una clave que no pueda gastar crédito pago:\n  vercel ai-gateway api-keys create --name token-pass --token-pass",
   },
@@ -49,7 +51,9 @@ const TEXT = {
     total: (good, all, usd) => `${good} of ${all} answered. Total cost: $${usd}`,
     ready: "Ready. Now: npm start",
     some: "Good enough to play: villagers whose model failed think with another one. Now: npm start",
-    exclude: (ids) => `To use only the working ones, put this in .env:\n  MODELS=${ids}`,
+    exclude: (ids) => `Your key cannot use the ones left out. To drop them, put this in .env:\n  MODELS=${ids}`,
+    passing: "The failures look temporary: nothing needs changing.",
+    stopped: "paused: the reason is below",
     none: "None answered. Check the lines above and run again: npm run models:check",
     scoped: "With a Token Pass, prefer a key that cannot spend paid credit:\n  vercel ai-gateway api-keys create --name token-pass --token-pass",
   },
@@ -64,9 +68,9 @@ async function main() {
     return 1;
   }
 
-  const gateway = createGateway(config, { autoStart: false });
+  const gateway = createGateway({ ...config, budgetUsdPerHour: Infinity }, { autoStart: false });
   const { missing } = await gateway.start();
-  const { citizens, godModel } = buildRoster({ ...config, maxCitizens: 200, instancesPerModel: { opencode: 1, vercel: 1 } }, { missing });
+  const { citizens, godModel } = buildRoster(config, { missing });
   for (const warning of config.warnings) console.log(warning);
 
   const paused = () => Object.values(gateway.status().providers).filter((provider) => provider.state === "paused");
@@ -81,6 +85,7 @@ async function main() {
   console.log(text.testing(ids.length));
   const width = Math.max(...ids.map((id) => id.length));
   const working = [];
+  const barred = [];
   let total = 0;
 
   async function check(modelId) {
@@ -92,7 +97,8 @@ async function main() {
       return { ok: true, detail: `${(answer.ms / 1000).toFixed(1).padStart(5)} s  ${said ? `«${String(said).slice(0, 70)}»` : text.notJson}` };
     } catch (error) {
       total += error.costUsd ?? 0;
-      return { ok: false, detail: error.message };
+      if (["missing", "forbidden"].includes(error.kind)) barred.push(modelId);
+      return { ok: false, detail: usable(modelId) ? error.message : text.stopped };
     }
   }
 
@@ -100,6 +106,7 @@ async function main() {
   await Promise.all(
     Array.from({ length: 4 }, async () => {
       for (let id = queue.shift(); id; id = queue.shift()) {
+        if (!usable(id)) continue;
         const { ok, detail } = await check(id);
         console.log(`${ok ? text.ok : text.bad}  ${id.padEnd(width)}  ${detail}`);
       }
@@ -110,12 +117,13 @@ async function main() {
   if (credits) console.log(`\n${text.credit(credits.balance.toFixed(2), credits.tokenPass?.remaining.toFixed(2))}`);
   if (credits?.tokenPass && credits.balance > 0) console.log(text.scoped);
   console.log(`\n${text.total(working.length, ids.length, total.toFixed(5))}`);
-  for (const provider of paused()) console.log(`${provider.reason}.`);
+  for (const provider of paused()) console.log(/[.!?…]$/.test(provider.reason) ? provider.reason : `${provider.reason}.`);
   if (!working.length) console.log(text.none);
   else if (working.length === ids.length) console.log(text.ready);
   else {
     console.log(text.some);
-    console.log(text.exclude(ids.filter((id) => working.includes(id)).join(",")));
+    if (barred.length) console.log(text.exclude(ids.filter((id) => !barred.includes(id)).join(",")));
+    else if (!paused().length) console.log(text.passing);
   }
   gateway.stop();
   return working.length ? 0 : 1;

@@ -9,12 +9,12 @@ export const W = (body) => new RegExp(`(?<![\\p{L}\\p{N}_])(?:${body})(?![\\p{L}
 
 export const CREATE = W("cre[ae]\\w*|hace|hacer|haceme|hacenos|haz|hazme|haga\\w*|pone|poneme|ponele|poner|pon|pongas?|agreg\\w*|anad\\w*|suma|sumale|sumar|trae|traeme|traenos|traigan?|traer|traigas|manda|mandale|mandales|mandame|mandanos|mandar|envi\\w*|solta|soltar|soltame|suelta|invoc\\w*|aparece\\w*|aparezc\\w*|llen\\w*|gener\\w*|dame|danos|dale|dales|darle|quiero|queremos|necesito|haya|hay|constru\\w*|levant\\w*|erig\\w*|edific\\w*|plant\\w*|sembr\\w*|spawne\\w*|tira|tirame|tirale|regala\\w*|make|create|spawn|add|send|bring|summon|fill|give|want|need|let there be|build|raise|erect|plant|put|place|drop|conjure|release|grow|generate");
 export const KILL = W("mat(?:a|ar|alo|ala|alos|alas|ame|ame a|en|es|emos)|mate|asesin\\w*|liquid\\w*|elimin\\w*|aniquil\\w*|extermin\\w*|extingu\\w*|muer\\w*|morir|murio|carg(?:ate|atelo|atela)|kill\\w*|murder\\w*|slay|die|dies|dead|exterminate|eliminate|wipe out");
-export const DESTROY = W("destru\\w*|destroy\\w*|romp\\w*|derrib\\w*|derrumb\\w*|demol\\w*|tir\\w* abajo|quem\\w*|incendi\\w*|(?:prend|pon|met|d)\\w* fuego|en llamas|set (?:\\S+ )*?(?:on fire|fire to|alight)|burn\\w*|remove|delete|tear down|wreck|sac(?:a|ar|ame|alo|ala|alos|alas|anos)|quit(?:a|ar|ame|alo|ala|alos|alas)|borr(?!ach)\\w*|desaparezc\\w*|desaparec\\w*|arras\\w*|tal(?:a|ar|en)|vol(?:a|ar) en pedazos|get rid of");
-export const NO_MORE = W("no haya(?: mas)?|no quede\\w*|ni un\\w*|sin(?: mas)?|no more|basta de");
+export const DESTROY = W("destru\\w*|destroy\\w*|romp\\w*|derrib\\w*|derrumb\\w*|demol\\w*|tir\\w* abajo|quem\\w*|incendi\\w*|(?:prend|pon|met|d)\\w* fuego|en llamas|ard(?:a|an|er)|set (?:\\S+ )*?(?:on fire|fire to|alight)|burn\\w*|remove|delete|tear down|wreck|sac(?:a|ar|ame|alo|ala|alos|alas|anos)|quit(?:a|ar|ame|alo|ala|alos|alas)|borr(?!ach)\\w*|desaparezc\\w*|desaparec\\w*|arras\\w*|tal(?:a|ar|en)|vol(?:a|ar) en pedazos|get rid of");
+export const NO_MORE = W("no haya(?: mas)?|no quede\\w*|no mas|no quiero (?:ver )?mas|ni un\\w*|sin(?: mas)?|no more|basta de");
 export const STOP = W("acabe\\w*|termine\\w*|pare|paren|para|parar|deje|dejen|dejar|basta|stop|stops|termine|corta|cortala|cese|cesa|no more|no|fuera|chau|sac\\w*|quit\\w*");
 export const REVIVE = W("reviv\\w*|resucit\\w*|(?:vuelv\\w*|volv\\w*|tra\\w*) (?:de vuelta |de nuevo )?(?:a |de )?(?:la )?(?:vida|muerte)|vuelv\\w* §+ a la vida|volv\\w* a vivir|tra\\w* de vuelta|revive|resurrect\\w*|bring back|back to life|raise the dead|bring (?:\\S+ )?back|devolv\\w* la vida");
 export const LIGHTNING = W("rayos?|relampagos?|truenos?|centella|fulmin\\w*|electrocut\\w*|lightning|thunderbolts?|bolts?|smite\\w*|thunder");
-export const METEOR = W("meteoritos?|meteoros?|asteroides?|cometas?|bolas? de fuego|meteors?|meteorites?|asteroids?|comets?|fireballs?");
+export const METEOR = W("meteoritos?|meteoros?|asteroides?|cometas?|bolas? de fuego|llu(?:eva|via de) fuego|meteors?|meteorites?|asteroids?|comets?|fireballs?");
 export const HEAL = W("cur(?:a|ar|alo|ala|alos|alas|ame|en|e|es)|san(?:a|ar|alo|ala|alos|e|en)|salv(?:a|ar|alo|ala|alos)|heal\\w*|cure[sd]?");
 export const FINISH = W("termin\\w*|complet\\w*|acab(?:a|ar|en|ala|alo)|finaliz\\w*|finish\\w*|complete\\w*");
 export const FEED = W("aliment\\w*|dale\\w* de comer|den\\w* de comer|darles? de comer|feed\\w*|llen\\w* la panza");
@@ -46,7 +46,6 @@ export const HERE = W("aca|aqui|ahi|alli|alla|por aca|en este lugar|here|there|r
 const BIG = W("enorme|enormes|gigante|gigantesc[oa]|inmens[oa]|huge|giant|massive|enormous");
 const LARGE = W("grande|grandes|gran|big|large");
 const SMALL = W("chico|chica|chiquit[oa]|pequen[oa]|small|tiny|little");
-export const COMPLEX = W("si|cuando|porque|para que|hasta que|como si|a menos que|mientras|en vez de|if|when|because|so that|until|unless|instead|while|depending");
 export const EVERY = /(?<![a-z])(?:todos los|todas las|a los|a las|los|las|all the|all|every|the)(?![a-z])/;
 export const NEGATED = W("no|dej\\w* de|sin|nadie|quit\\w*|sac\\w*|elimin\\w*|basta|never|no one|nobody|remove|take away|without|stop|nunca|menos|baj\\w*|calm\\w*|don't|dont|do not");
 export const GOOD_STATE = W("feliz|felices|felicidad|content[oa]s?|alegr\\w*|anim(?:o|a|alo|ala|alos|ales)|energia|fuerzas?|compania|proposito|motiv\\w*|descans\\w*|llenos?|happy|happier|happiness|joy|cheer\\w*|energy|rested|company|purpose|motivated|fed");
@@ -116,6 +115,7 @@ export function splitClauses(text, masked, sentences = splitSentences(text)) {
       }
     }
     if (current) clauses.push(current);
+    for (const clause of clauses) clause.asked ??= text[to] === "?";
   }
   return clauses;
 }

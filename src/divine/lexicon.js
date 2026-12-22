@@ -128,10 +128,10 @@ export const LAW_WORDS = {
   ban_hunting: words("cazar|caza|caceria|matar animales|hunting|hunt|killing animals"),
   protect_forest: words("talar|tala|cortar arboles|proteger el bosque|cuidar el bosque|bosque|deforestacion|logging|cutting trees|cut trees|protect the forest|forest"),
   ration_food: words("racionar|racionamiento|racion|raciones|ration|rationing|rations"),
-  curfew: words("toque de queda|salir de noche|salga de noche|salgan de noche|salga a la noche|leaves home at night|goes out at night|de noche nadie|curfew|going out at night"),
+  curfew: words("toque de queda|salir de noche|salir a la noche|sale de noche|sale a la noche|salen de noche|salgan a la noche|salga de noche|salgan de noche|salga a la noche|leaves home at night|goes out at night|de noche nadie|curfew|going out at night"),
   festival: words("festival|festivales|carnaval|feriado|holiday"),
   shared_labor: words("trabajo compartido|trabajo comunitario|trabajar juntos|trabajen juntos|ayudarse|compartir el trabajo|shared labor|work together|communal work|share the work"),
-  welcome_strangers: words("forasteros|extranjeros|extranos|inmigrantes|bienvenida|strangers|foreigners|newcomers|immigrants"),
+  welcome_strangers: words("forasteros|extranjeros|forastero|extranjero|extranos|inmigrantes|bienvenida|strangers|foreigners|newcomers|immigrants"),
 };
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

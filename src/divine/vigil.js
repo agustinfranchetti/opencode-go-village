@@ -1,4 +1,4 @@
-import { DAY_SECONDS } from "../shared/content.js";
+import { DAY_SECONDS, POWERS } from "../shared/content.js";
 import { fold, firstWord, findWords, BUILDING_WORDS, SEASON_WORDS, SPECIES_WORDS } from "./lexicon.js";
 import { matchCitizens, livingCitizens } from "./resolve.js";
 
@@ -160,6 +160,20 @@ export function vetWhen(sim, when) {
   return { kind, ...(kind === "beast" && { species: Object.hasOwn(SPECIES_WORDS, when.species ?? "") ? when.species : null }), ...(sim.citizen(when.who) && { who: when.who }) };
 }
 
+export const WHOEVER = "$who";
+export function putWho(value, who) {
+  if (value === WHOEVER) return who;
+  if (Array.isArray(value)) return value.map((entry) => putWho(entry, who));
+  return value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, putWho(entry, who)])) : value;
+}
+
+function aimed(sim, action, selection) {
+  const who = selection?.citizen ?? selection?.animal ?? selection?.building ?? null;
+  const beast = sim.wildlife.animals.find((animal) => animal.id === selection?.animal);
+  const at = beast && POWERS[action.power]?.target === "tile" && JSON.stringify(action).includes(JSON.stringify(WHOEVER)) ? { x: beast.x, y: beast.y } : null;
+  return { ...putWho(action, who), ...at };
+}
+
 export function createVigil({ sim, read, saved = null }) {
   let list = [];
   let serial = 0;
@@ -186,7 +200,7 @@ export function createVigil({ sim, read, saved = null }) {
     if (sim.time < (entry.restUntil ?? 0)) return;
     if (entry.every) Object.assign(entry, { armed: false, restUntil: sim.time + COOLDOWN });
     else list = list.filter((other) => other !== entry);
-    queueMicrotask(() => act(entry, entry.actions ?? read(entry.order, { sim, selection }).actions));
+    queueMicrotask(() => act(entry, entry.actions?.map((action) => aimed(sim, action, selection)) ?? read(entry.order, { sim, selection }).actions));
   }
 
   return {

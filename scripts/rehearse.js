@@ -227,7 +227,7 @@ const document = [
         `- Largo medio del pedido: ${Math.round(average(promptTokens))} tokens. Espera media de Agus: ${average(waits).toFixed(1)} s (la peor, ${Math.max(0, ...waits).toFixed(1)} s), con demoras simuladas de 1 a 4 s.`,
         `- Fallos simulados: ${Object.values(faults).flat().length}. ${Object.entries(faults).map(([fault, list]) => `${FAULTS[fault] ?? fault} ×${list.length}`).join(", ")}.`,
         `- Respuestas improvisadas por falta de modelo: ${thoughts.improvised}. Frases entre vecinos tomadas del guion propio, para cuidar el presupuesto: ${thoughts.folklore}. Prestadas de otro modelo: ${thoughts.borrowed}. Descartadas por llegar tarde: ${thoughts.discarded}.`,
-        `- Costo estimado con precios de lista: US$ ${usd.toFixed(3)} en ${Math.round(hours * 60)} minutos de juego a velocidad normal (tope: US$ ${options.budget} por hora). Es una estimación: los modelos reales razonan más o menos que los simulados.`,
+        `- Costo estimado con precios de lista: US$ ${usd.toFixed(3)} en ${Math.round(hours * 60)} minutos de juego a velocidad normal (${stage.config.budgetUsdPerHour === Infinity ? "sin tope" : `tope: US$ ${stage.config.budgetUsdPerHour} por hora`}). Es una estimación: los modelos reales razonan más o menos que los simulados.`,
         "",
         "| Modelo | Pedidos | Fallos | Costo US$ |",
         "| --- | ---: | ---: | ---: |",

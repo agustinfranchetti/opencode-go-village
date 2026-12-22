@@ -5,7 +5,24 @@ const first = (name) => String(name ?? "").split(" ")[0];
 const lower = (text) => text.charAt(0).toLowerCase() + text.slice(1);
 const bare = (text) => text.replace(/[.!?…]+$/, "");
 
+const RECALLS = /te acordas|te acuerdas|recordas|recuerdas|(do|don't) you (remember|recall)|remember (the|when|that)/;
+const EVENTS = [
+  [/meteor|roca (de fuego|que cayo)|rock (of fire|that fell)/, ["meteor"]],
+  [/incendio|fuego|se (quemo|prendio)|fire|burn/, ["fire", "fireLost", "fireSpread", "fireOut"]],
+  [/rayo|lightning/, ["bolt"]],
+  [/granizo|hail/, ["hail"]],
+  [/tormenta|storm/, ["stormDamage", "bolt", "hail", "stormComing"]],
+  [/nieve|nevada|nevo|snow/, ["snowRoof"]],
+  [/gigante|coloso|giant/, ["giant"]],
+  [/\bluz\b|\blight\b/, ["glow"]],
+  [/fiebre|peste|fever|plague/, ["fever", "feverSpread", "feverOver"]],
+  [/lobo|oso\b|wol(f|ves)|bear/, ["wolvesNear", "bearNear"]],
+  [/boda|casamiento|wedding/, ["wedding"]],
+  [/funeral|entierro|burial/, ["funeral"]],
+];
+
 const ASKS = [
+  ["recall", RECALLS],
   ["fate", /que (le |les )?paso (a|al|con)(?![a-z])|de que murio|como murio|que fue de|donde (esta|anda)|what happened to|how did .* die|where is|where's/],
   ["seen", /(viste|vieron|has visto|did you see|have you seen).*(gigante|dios|luz|roca|meteor|fuego|cielo|rayo|giant|god|light|rock|fire|sky|lightning)/],
   ["married", /casad[oa]|tenes (pareja|novi)|tienes (pareja|novi)|estas (sol|en pareja)|tu (marido|mujer|espos|pareja|novi)|married|(have|got) (a|any) (partner|husband|wife|boyfriend|girlfriend)|are you single|your (partner|husband|wife)/],
@@ -48,6 +65,8 @@ const SAY = {
     quiet: ["Nada que valga un cuento. Trabajo, guiso, sueño. Días así también hacen falta."],
     ill: ["No, no estoy bien. {illness} Si sabés de alguien que cure, mandalo."],
     healthy: ["Estoy en pie y como por dos. Más no pido."],
+    recalled: ["¿Cómo me voy a olvidar? {memory}", "Me acuerdo, sí. {memory} Todavía lo sueño.", "Como si fuera hoy. {memory}"],
+    recalledPerson: ["Claro que me acuerdo de {who}. {memory}", "¿{who}? Sí. {memory}"],
   },
   en: {
     died: ["{who} died on day {day}. {how}. It is still hard to say.", "We lost {who} on day {day}. {how}.", "{who}? Gone. {how}. It was day {day}."],
@@ -78,6 +97,8 @@ const SAY = {
     quiet: ["Nothing worth a tale. Work, stew, sleep. We need days like that too."],
     ill: ["No, I'm not well. {illness} If you know anyone who heals, send them."],
     healthy: ["I'm on my feet and I eat for two. I ask for nothing more."],
+    recalled: ["How could I forget? {memory}", "I remember, yes. {memory} I still dream about it.", "As if it were today. {memory}"],
+    recalledPerson: ["Of course I remember {who}. {memory}", "{who}? Yes. {memory}"],
   },
 };
 
@@ -118,6 +139,21 @@ export function recollect(scene, heardText) {
   const and = (names) => (names.length < 2 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} ${language === "es" ? "y" : "and"} ${names.at(-1)}`);
 
   switch (kind) {
+    case "recall": {
+      const past = [...(village.recent ?? []), ...(scene.memories ?? [])];
+      const kinds = EVENTS.find(([pattern]) => pattern.test(heard));
+      const event = kinds && (past.findLast((tale) => kinds[1].includes(tale.kind)) ?? past.findLast((tale) => !tale.kind && kinds[0].test(fold(tale.text))));
+      if (event) return tell("recalled", { memory: event.text });
+      if (/gigante|coloso|giant/.test(heard) && me.sights?.includes("giant")) return tell("sawGiant");
+      if (!subject || subject.id === me.id) return null;
+      const who = first(subject.name);
+      if (subject.death) {
+        const how = (HOW[language] ?? HOW.es)[subject.death.cause] ?? (HOW[language] ?? HOW.es).unknown;
+        return tell(subject.affinity > 0.35 ? "diedLoved" : subject.affinity < -0.25 ? "diedDisliked" : "died", { who, day: subject.death.day, how });
+      }
+      const shared = past.findLast((tale) => fold(tale.text).includes(fold(who)));
+      return shared ? tell("recalledPerson", { who, memory: shared.text }) : null;
+    }
     case "fate": {
       if (!subject) return words.includes("vos") || words.includes("you") || words.includes("te") ? (me.returned ? tell("returnedMe") : null) : null;
       const who = first(subject.name);

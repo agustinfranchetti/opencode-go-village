@@ -1,5 +1,6 @@
 import { SPECIES_WORDS, BUILDING_WORDS, ITEM_WORDS, NEED_WORDS, findWords, fold, isPlural, numberBefore } from "./lexicon.js";
 import { DECIR, LAW, OMEN, SUPERLATIVES, SUSURRO, W, LAKE, NAMING, defaultWild, isGroup, takePlace, targetsOf, xy } from "./grammar.js";
+import { isPleaForLife } from "./intent.js";
 import { compassPoint, landmark, livingCitizens } from "./resolve.js";
 import { suited } from "../sim/fate/bonds.js";
 
@@ -24,6 +25,7 @@ const ELDERS = W("ancian[oa]s?|viejit[oa]s?|abuel[oa]s?|elders?|old (?:men|women
 const BRING = W("cre\\w*|hac\\w*|pon\\w*|tra\\w*|mand\\w*|quiero|haya|agreg\\w*|necesito|make|create|bring|send|add|want|spawn");
 const REMOVE = W("sac(?:a|ar|ame|alo|ala)|quit(?:a|ar|ame|alo|ala)|elimin\\w*|borr(?!ach)\\w*|desaparec\\w*|desaparezc\\w*|remove|delete|get rid of|erase");
 const PROWLING = W("rondando|merodea\\w*|acechando|al acecho|se acercan?|nos ataca\\w*|nos comen?|atacando|prowling|lurking|attacking|coming for us");
+const COMING = W("vengan?|vuelvan?|atac\\w*|ataq\\w*|maten?|coman?|entren?|se acerquen?|lastimen?|come|attack|kill|eat|hurt");
 const DRIVE_OFF = W("alej\\w*|ahuyent\\w*|espant\\w*|ech\\w* a|cuidanos de|protegenos de|drive\\w*|scare\\w* (?:off|away)|chase\\w*|keep \\w+ (?:\\w+ )?away|protect us from");
 const FEVERISH = W("(?:arde|ardiendo|vuela|volando) (?:de|en) fiebre|(?:tiene|tienen|esta con|estan con) (?:mucha )?fiebre|(?:esta|estan) (?:muy )?enferm[oa]s?|burning up|(?:has|have) a fever|(?:is|are) (?:very )?(?:sick|ill)");
 const SUMMON = W("mand\\w*|tra(?:e|e|iga|eme)\\w*|solt\\w*|send|bring|release|summon|que (?:tenga|se enferme)\\w*|si|cuando|if|when");
@@ -93,9 +95,9 @@ function mercies(ctx) {
   const { masked, sim } = ctx;
   const target = () => targetsOf(ctx) ?? { ref: "all" };
   const beast = findWords(SPECIES_WORDS, masked).find(({ id }) => id === "wolf" || id === "bear");
-  if (beast && (PROWLING.test(masked) || DRIVE_OFF.test(masked)) && !SUMMON.test(masked)) return [{ power: "destroy", target: beast.id }];
+  if (beast && (ctx.stance === "spared" ? COMING.test(masked) : (PROWLING.test(masked) || DRIVE_OFF.test(masked)) && !SUMMON.test(masked))) return [{ power: "destroy", target: beast.id }];
   if (FEVERISH.test(masked) && !SUMMON.test(masked)) return [{ power: "heal", citizen: target().ref }];
-  if (UNDYING.test(masked)) {
+  if (isPleaForLife(ctx) || (ctx.stance !== "question" && UNDYING.test(masked) && !findWords(SPECIES_WORDS, masked).length)) {
     const ref = ctx.people.length ? target().ref : "all";
     return { actions: [{ power: "heal", citizen: ref }], note: ["mortal"], later: [{ when: { kind: "death", ...(typeof ref === "string" && ref !== "all" && { who: ref }) }, every: true, order: en(ctx) ? "revive them" : "revivilo", condition: en(ctx) ? "whenever someone dies" : "cada vez que alguien muera" }] };
   }

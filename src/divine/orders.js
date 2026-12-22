@@ -21,7 +21,11 @@ function placeFor(sim, text) {
 }
 
 const SUGGESTS = /que tal si|por ?que no (vas|te|me|lo|la)|how about|why don.?t you/;
-const INQUIRES = /^(y |che |ey |hey |and )?(a |de |con |por |en |para )?(que|quien|quienes|como|cuando|donde|adonde|cual|cuales|cuanto|cuanta|cuantos|cuantas|hay|hubo|esta|estan|estas|sos|son|eres|es|fue|viste|vieron|has|tenes|tienes|what|who|whose|how|when|where|which|why|is|are|do|does|did|have|has|was|were)(?![a-z])/;
+const FORBIDS = /(?<![a-z])(?:no|nunca|jamas|ni|tampoco|sin|don.?t|do not|never|without|stop|(?:dej|par)\w* de|basta de)(?![a-z])/;
+const PIECES = /\s*(?:[,;.!?¡¿]+|(?<!\p{L})(?:pero|sino|y|but|and)(?!\p{L}))\s*/iu;
+const wanted = (original) => original.split(PIECES).filter((piece) => piece && !FORBIDS.test(fold(piece)) || SUGGESTS.test(fold(piece ?? ""))).join(", ");
+
+const INQUIRES = /^(y |che |ey |hey |and )?(a |de |con |por |en |para )?(que|quien|quienes|como|cuando|donde|adonde|cual|cuales|cuanto|cuanta|cuantos|cuantas|hay|hubo|esta|estan|estas|sos|son|eres|es|fue|viste|vieron|has|tenes|tienes|what|who|whose|how|when|where|which|why|is|are|do|does|did|have|has|was|were|(?:ya )?[a-z]{2,}(?:aste|iste|aron|ieron))(?![a-z])/;
 
 export function onlyAsks(original) {
   if (!/[?¿]/.test(original)) return false;
@@ -30,7 +34,8 @@ export function onlyAsks(original) {
   return INQUIRES.test(question) && !SUGGESTS.test(question);
 }
 
-export function readOrder(sim, original, { subject } = {}) {
+export function readOrder(sim, spoken, { subject } = {}) {
+  const original = FORBIDS.test(fold(spoken)) ? wanted(String(spoken)) : spoken;
   const text = fold(original).trim();
   if (!text) return null;
   if (ACTIONS[text]) return { action: text };
@@ -80,6 +85,19 @@ export function readOrder(sim, original, { subject } = {}) {
     if (findWords(NODE_WORDS, text)[0]?.id === "tree") return { action: "gather", item: "wood" };
   }
   return null;
+}
+
+export function settleOrder(sim, raw) {
+  const order = { ...raw };
+  if (["talk", "give", "heal", "teach"].includes(order.action)) order.to = resolveCitizen(sim, order.to)?.id ?? "";
+  if (["gather", "give"].includes(order.action)) order.item = (ITEMS[order.item] ? order.item : toId(ITEM_WORDS, order.item)) ?? order.item ?? "?";
+  if (order.action === "give") order.amount = Math.max(1, Math.round(Number(order.amount) || 1));
+  if (order.action === "build") order.kind = (BUILDINGS[order.kind] ? order.kind : toId(BUILDING_WORDS, order.kind)) ?? order.kind ?? "?";
+  if (order.action === "help_build") order.site = (resolveBuilding(sim, order.site) ?? (!order.site || /obra|site/i.test(order.site) ? [...sim.world.buildings.values()].find((b) => b.status === "site") : null))?.id ?? "";
+  if (["go", "relax"].includes(order.action) && order.place !== undefined && !["player", "home"].includes(order.place) && !landmark(sim, order.place)) {
+    order.place = resolveBuilding(sim, order.place)?.id ?? placeFor(sim, fold(order.place)) ?? order.place;
+  }
+  return order;
 }
 
 export function normalizeOrder(sim, raw, subject) {

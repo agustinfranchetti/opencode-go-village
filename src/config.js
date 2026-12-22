@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { inspect, parseEnv } from "node:util";
+import { MAX_CAP } from "./mind/Budget.js";
 
 const PROVIDER_MODES = ["auto", "opencode", "vercel", "both"];
 const LANGUAGES = ["es", "en"];
+const DEFAULT_CAP = 0.6;
+const NO_CAP = new Set(["off", "none", "unlimited", "ilimitado", "infinito", "infinite", "sin limite", "sin tope", "no limit"]);
 const PLACEHOLDER = /x{6,}|your[-_ ]?key|changeme|tu[-_ ]?clave/i;
 const KEY_NAMES = { opencode: ["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"], vercel: ["AI_GATEWAY_API_KEY"] };
 const BASE_URLS = {
@@ -15,18 +18,22 @@ const WORDS = {
   es: {
     choice: (name, value, choices, fallback) => `${name}="${value}" no es una opción (${choices.join(", ")}). Uso ${fallback}.`,
     number: (name, raw, kind, min, max, fallback) => `${name}="${raw}" tiene que ser ${kind === "integer" ? "un entero" : "un número"} de ${min} a ${max}. Uso ${fallback ?? "el valor normal"}.`,
+    cap: (raw, max, fallback) => `BUDGET_USD_PER_HOUR="${raw}" tiene que ser un número de 0 a ${max}, u off para jugar sin límite. Uso ${fallback}.`,
     noKey: (mode, name) => `MODEL_PROVIDER=${mode}, pero falta ${name} en .env.`,
     badUrl: (name, value) => `${name}="${value}" no es una dirección http(s). Uso la oficial.`,
-    elsewhere: (name, key, host, open) => `${name} apunta a ${host}: tu ${key} se va a mandar ahí y no al servicio oficial${open ? ", y sin cifrar" : ""}.`,
+    openRoad: (name, host, key) => `${name} apunta a ${host} con http, y así tu ${key} viajaría sin cifrar. Uso la dirección oficial. Para usar la tuya, poné https.`,
+    elsewhere: (name, key, host) => `${name} apunta a ${host}: tu ${key} se va a mandar ahí y no al servicio oficial.`,
     demo: "DEMO está activado: los aldeanos usan la mente sin conexión y no se llama a ningún modelo.",
     offline: "No encontré ninguna clave: los aldeanos usan la mente sin conexión. Poné OPENCODE_API_KEY o AI_GATEWAY_API_KEY en .env para darles modelos reales.",
   },
   en: {
     choice: (name, value, choices, fallback) => `${name}="${value}" is not one of ${choices.join(", ")}; using ${fallback}.`,
     number: (name, raw, kind, min, max, fallback) => `${name}="${raw}" must be ${kind === "integer" ? "an integer" : "a number"} from ${min} to ${max}; using ${fallback ?? "the default"}.`,
+    cap: (raw, max, fallback) => `BUDGET_USD_PER_HOUR="${raw}" must be a number from 0 to ${max}, or off for no limit; using ${fallback}.`,
     noKey: (mode, name) => `MODEL_PROVIDER=${mode} but ${name} is missing from .env.`,
     badUrl: (name, value) => `${name}="${value}" is not an http(s) address; using the official one.`,
-    elsewhere: (name, key, host, open) => `${name} points to ${host}: your ${key} will be sent there instead of the official service${open ? ", and without encryption" : ""}.`,
+    openRoad: (name, host, key) => `${name} points to ${host} over http, so your ${key} would travel unencrypted. Using the official address. To use yours, make it https.`,
+    elsewhere: (name, key, host) => `${name} points to ${host}: your ${key} will be sent there instead of the official service.`,
     demo: "DEMO is on: villagers use the built-in offline mind and no model is called.",
     offline: "No usable API key found: villagers use the built-in offline mind. Set OPENCODE_API_KEY or AI_GATEWAY_API_KEY in .env to give them real models.",
   },
@@ -34,7 +41,7 @@ const WORDS = {
 
 function readEnvFile(path) {
   try {
-    return parseEnv(readFileSync(path, "utf8"));
+    return parseEnv(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
   } catch (error) {
     if (error.code === "ENOENT") return {};
     throw error;
@@ -43,7 +50,7 @@ function readEnvFile(path) {
 
 function readKey(env, names) {
   for (const name of names) {
-    const value = env[name]?.trim().replace(/^Bearer\s+/i, "").replace(/^(["'])(.*)\1$/, "$2").trim();
+    const value = env[name]?.trim().replace(/^["'“”‘’]*Bearer\s+/i, "").replace(/^["'“”‘’«»]+|["'“”‘’«»]+$/g, "").trim();
     if (value && !PLACEHOLDER.test(value)) return { name, value };
   }
   return { name: names[0], value: null };
@@ -59,8 +66,12 @@ function readBaseUrl(env, { name, fallback }, key, words, warnings) {
     warnings.push(words.badUrl(name, raw));
     return fallback;
   }
+  if (url.protocol === "http:" && !isLocal(url.hostname)) {
+    warnings.push(words.openRoad(name, url.host, key.name));
+    return fallback;
+  }
   const clean = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
-  if (key.value && !isLocal(url.hostname) && url.origin !== new URL(fallback).origin) warnings.push(words.elsewhere(name, key.name, url.host, url.protocol === "http:"));
+  if (key.value && !isLocal(url.hostname) && url.origin !== new URL(fallback).origin) warnings.push(words.elsewhere(name, key.name, url.host));
   return clean;
 }
 
@@ -88,6 +99,16 @@ function readNumber(env, name, { min, max, fallback, integer = false }, words, w
     return fallback;
   }
   return value;
+}
+
+function readCap(env, words, warnings) {
+  const raw = env.BUDGET_USD_PER_HOUR?.trim();
+  if (!raw) return DEFAULT_CAP;
+  if (NO_CAP.has(raw.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[\s_-]+/g, " "))) return Infinity;
+  const value = Number(raw.replace(/^(\d+),(\d+)$/, "$1.$2"));
+  if (value >= 0 && value <= MAX_CAP) return value;
+  warnings.push(words.cap(raw, MAX_CAP, DEFAULT_CAP));
+  return DEFAULT_CAP;
 }
 
 function readLanguage(env) {
@@ -138,7 +159,7 @@ export function loadConfig({ env = process.env, envFile = resolve(process.cwd(),
     models: (values.MODELS ?? "").split(",").map((id) => id.trim()).filter(Boolean),
     maxCitizens: readNumber(values, "MAX_CITIZENS", { min: 1, max: 60, fallback: 18, integer: true }, words, warnings),
     godModel: values.GOD_MODEL?.trim() || null,
-    budgetUsdPerHour: readNumber(values, "BUDGET_USD_PER_HOUR", { min: 0, max: 1000, fallback: 0.6 }, words, warnings),
+    budgetUsdPerHour: readCap(values, words, warnings),
     language,
     seed: values.SEED?.trim() || Math.random().toString(36).slice(2, 10),
     port: readNumber(values, "PORT", { min: 0, max: 65535, fallback: 3000, integer: true }, words, warnings),

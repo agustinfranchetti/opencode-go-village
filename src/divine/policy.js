@@ -1,4 +1,5 @@
 import { ANIMAL_KINDS, DAY_SECONDS, POWERS } from "../shared/content.js";
+import { isHarmful } from "./harm.js";
 import { answerPrayer } from "./pleas.js";
 import { canBurn } from "../sim/fate/fire.js";
 import { buildingCentre, landmark, livingCitizens } from "./resolve.js";
@@ -25,17 +26,6 @@ export function costOf(sim, action) {
     move: () => crowd(action.citizen), command: () => crowd(action.citizen), bond: () => (action.a === "all" || action.b === "all" ? heads / 2 : 1),
   }[action.power];
   return Math.round(base * (scale ? scale() : 1));
-}
-
-export function isHarmful(action) {
-  if (["lightning", "meteor", "kill", "destroy"].includes(action.power)) return !(action.power === "destroy" && /^(wolf|bear)$/.test(action.target ?? ""));
-  if (action.power === "spawn_animal") return Boolean(ANIMAL_KINDS[action.species]?.predator);
-  if (action.power === "weather") return action.weather === "storm";
-  if (action.power === "season") return action.season === "winter";
-  if (action.power === "terraform") return action.mode === "water" || action.mode === "lower";
-  if (action.power === "bond") return (action.amount ?? 1) < 0;
-  if (["need", "stock", "give"].includes(action.power)) return (action.amount ?? 1) < 0;
-  return false;
 }
 
 const isKindness = (action) => ["heal", "revive", "finish_building", "build", "plant"].includes(action.power) || (["need", "stock", "give", "bond"].includes(action.power) && (action.amount ?? 1) > 0) || (action.power === "spawn_animal" && !isHarmful(action)) || (action.power === "weather" && ["rain", "clear"].includes(action.weather)) || (action.power === "season" && ["spring", "summer"].includes(action.season));

@@ -23,13 +23,28 @@ function listen(server, port, address) {
   });
 }
 
-export function explainListenError(error, port, address) {
-  if (error.code === "EADDRINUSE") {
-    return `Port ${port} is already in use. Another village may be running. Close it, or start this one with PORT=${port + 1} npm start`;
-  }
-  if (error.code === "EACCES") return `No permission to use port ${port}. Try PORT=3000 npm start`;
-  if (error.code === "EADDRNOTAVAIL") return `HOST=${address} is not an address of this machine. Use 127.0.0.1, or 0.0.0.0 for every network.`;
-  return error.message;
+const FAILURES = {
+  es: {
+    EADDRINUSE: ({ port }) => `El puerto ${port} ya está ocupado. Quizás haya otro pueblo abierto: cerralo, o poné PORT=${port + 1} en .env y volvé a iniciar.`,
+    EACCES: ({ port }) => `No hay permiso para usar el puerto ${port}. Poné PORT=3000 en .env.`,
+    EADDRNOTAVAIL: ({ address }) => `HOST=${address} no es una dirección de esta máquina. Usá 127.0.0.1, o 0.0.0.0 para todas las redes.`,
+    OLD_NODE: () => `Necesitás Node.js 22.5 o más nuevo, y este es ${process.versions.node}. Bajalo de https://nodejs.org`,
+    VILLAGE_IN_USE: ({ error }) => `Otro servidor ya tiene abierto ${error.file} (proceso ${error.pid} en ${error.machine}). Cerralo primero, o poné otro archivo en VILLAGE_DB.`,
+    other: ({ error }) => `El pueblo no pudo iniciar: ${error.message}`,
+  },
+  en: {
+    EADDRINUSE: ({ port }) => `Port ${port} is already in use. Another village may be running: close it, or put PORT=${port + 1} in .env and start again.`,
+    EACCES: ({ port }) => `No permission to use port ${port}. Put PORT=3000 in .env.`,
+    EADDRNOTAVAIL: ({ address }) => `HOST=${address} is not an address of this machine. Use 127.0.0.1, or 0.0.0.0 for every network.`,
+    OLD_NODE: ({ error }) => error.message,
+    VILLAGE_IN_USE: ({ error }) => error.message,
+    other: ({ error }) => `The village could not start: ${error.message}`,
+  },
+};
+
+export function explainStartError(error, { port, host: address, language } = {}) {
+  const words = FAILURES[language] ?? FAILURES.es;
+  return (words[error.code] ?? words.other)({ error, port, address });
 }
 
 export async function startServer({ host, port = 3000, address = "127.0.0.1", allowedHosts = [], directories = DIRECTORIES, log = console }) {

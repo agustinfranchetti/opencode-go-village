@@ -4,12 +4,16 @@ import {
   AVATAR_LEAVE_MS, HttpError, INPUT_TIMEOUT_MS, MAX_REAL_DT, REST_AFTER_MS, SAVE_MS, STATUS_MS, STEP_MS, THINKING_AT_ONCE, TICK_MS,
   clamp, isObject, parseSpeed, requireText,
 } from "./protocol.js";
+import { noteFor } from "../divine/notes.js";
+import { readConsent, warningFor } from "../divine/warning.js";
+import { MAX_CAP } from "../mind/Budget.js";
 import { calm, mend } from "./repair.js";
 
 const LANGUAGES = ["es", "en"];
 const TEMPERS = ["kind", "trickster", "cruel"];
 const STOPPED = { dx: 0, dy: 0, run: false };
 const WILL_ACTIONS = 40;
+const ANSWER_MS = 120_000;
 const STRAIN = { ease: 0.2, calm: [3, 15], rebuild: 60, rebuilds: 3 };
 
 function createThrottledLog(log, every = 5000) {
@@ -194,6 +198,21 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     return results;
   }
 
+  const answerWill = ({ ok = false, note = "", source = "local", results = [], ask = null, capped = false }) => ({ ok, note: note || "", source, results, pending: village.vigil?.list() ?? [], ...(ask && { ask }), ...(capped && { capped }) });
+
+  function fulfilWill(text, reading) {
+    const { kind = null, source = "local", forget, memory = null, capped } = reading;
+    const results = [...carryOut(reading.actions), ...(reading.refused ?? [])];
+    const note = source === "model" && results.some((r) => !r.ok) ? null : reading.note ?? null;
+    if (forget) village.vigil?.clear(Array.isArray(forget) ? forget : null);
+    const noted = village.vigil ? (reading.later ?? []).map((order) => village.vigil.add(order).id) : [];
+    const { lastWill } = village;
+    if (results.length || noted.length) village.lastWill = { text, kind, note, results: results.length ? results : (lastWill?.results ?? []), noted, memory, since: [] };
+    else village.lastWill = { results: [], noted: [], memory, ...lastWill, ...(forget && { noted: [] }), since: [...(lastWill?.since ?? []), { text, kind, note }].slice(-3) };
+    sendPatch();
+    return answerWill({ ok: results.some((r) => r.ok) || noted.length > 0 || Boolean(forget), note, source, results, capped });
+  }
+
   function fulfil(entry, actions) {
     const { sim } = village;
     if (!carryOut(actions).some((r) => r.ok)) return;
@@ -206,7 +225,7 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     if (rest === resting) return;
     resting = rest;
     village.sim.mind = rest ? null : village.mind;
-    if (gateway && !demo) log.log?.(rest ? "[mind] nobody is watching: the village goes on without spending models" : "[mind] someone is back: the minds wake up");
+    if (gateway && !demo) log.log?.(village.sim.language === "en" ? (rest ? "[mind] nobody is watching: the village goes on without spending models" : "[mind] someone is back: the minds wake up") : rest ? "[mente] nadie está mirando: el pueblo sigue sin gastar modelos" : "[mente] volvió alguien: las mentes se despiertan");
   }
 
   function sendPatch(extra) {
@@ -245,6 +264,26 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
   function strike(action) {
     const result = applyPower(village.sim, action, { by: "player" });
     return { power: action.power, ...plain(result) };
+  }
+
+  async function decree(text) {
+    if (thinking >= THINKING_AT_ONCE) throw new HttpError(429, "crowded", "Several voices are still being answered");
+    const asked = village;
+    const reading = await asOne(() => interpretWill(text, { sim: asked.sim, gateway, godModel, language: asked.sim.language, previous: asked.lastWill, decree: true }));
+    if (village !== asked) throw new HttpError(409, "village_changed", "That village is gone; the order was not carried out");
+    const answer = fulfilWill(text, reading);
+    return { ...answer.results[0], ...answer };
+  }
+
+  function awaited() {
+    if (village.held && performance.now() - village.held.at > ANSWER_MS) village.held = null;
+    return village.held ?? null;
+  }
+
+  function hold(text, question, reading) {
+    village.held = { id: randomUUID(), at: performance.now(), text, question, reading };
+    const { source, capped } = reading;
+    return answerWill({ source, capped, ask: { id: village.held.id, text: question } });
   }
 
   const snapshot = () => ({ ...village.sim.snapshot(), ...simState(), rival: rivalState(), minds: mindsState(), village: village.id });
@@ -314,23 +353,32 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
     power(body) {
       if (!Object.hasOwn(POWERS, body.power)) throw new HttpError(400, "unknown_power", `Unknown power: ${String(body.power).slice(0, 40)}`);
       const { by: _ignored, ...action } = body;
+      if (body.power === "law" && !body.effect && String(body.text ?? "").trim()) return decree(requireText(body.text).slice(0, 160));
       const result = strike(action);
       sendPatch();
       return result;
     },
     async will(body) {
+      const held = awaited();
+      if (typeof body.confirm === "boolean") {
+        if (!held || held.id !== body.id) return answerWill({ source: "player", note: noteFor("expired", village.sim.language) });
+        village.held = null;
+        return body.confirm ? { ...fulfilWill(held.text, held.reading), source: "player" } : answerWill({ ok: true, source: "player", note: noteFor("restrained", village.sim.language) });
+      }
       const text = requireText(body.text);
+      if (thinking >= THINKING_AT_ONCE) throw new HttpError(429, "crowded", "Several voices are still being answered");
       const selection = isObject(body.selection) ? body.selection : typeof body.selection === "string" ? { citizen: body.selection } : {};
       const asked = village;
-      const reading = await asOne(() => interpretWill(text, { sim: asked.sim, gateway: thinking > THINKING_AT_ONCE ? null : gateway, godModel, language: asked.sim.language, selection, previous: asked.lastWill, pending: asked.vigil?.list() ?? [] }));
+      const reading = await asOne(() => interpretWill(text, { sim: asked.sim, gateway, godModel, language: asked.sim.language, selection, previous: asked.lastWill, pending: asked.vigil?.list() ?? [], held }));
       if (village !== asked) throw new HttpError(409, "village_changed", "That village is gone; the order was not carried out");
-      const results = carryOut(reading.actions);
-      if (reading.forget) village.vigil?.clear(Array.isArray(reading.forget) ? reading.forget : null);
-      const noted = village.vigil ? (reading.later ?? []).map((order) => village.vigil.add(order)) : [];
-      if (results.length || noted.length) village.lastWill = { results: results.length ? results : (village.lastWill?.results ?? []), noted: noted.map((entry) => entry.id), memory: reading.memory ?? null };
-      else if (Array.isArray(reading.forget) && village.lastWill) village.lastWill.noted = [];
-      sendPatch();
-      return { ok: results.some((r) => r.ok) || noted.length > 0 || Boolean(reading.forget), note: reading.note || "", source: reading.source || "local", results, pending: village.vigil?.list() ?? [] };
+      const byModel = reading.source === "model";
+      const consent = held && village.held === held ? (byModel ? reading.kind : readConsent(text)) : null;
+      village.held = null;
+      if (consent === "confirm") return { ...fulfilWill(held.text, held.reading), source: byModel ? "model" : "player" };
+      if (consent === "decline") return answerWill({ ...reading, ok: true, source: byModel ? "model" : "player", note: (byModel && reading.note) || noteFor("restrained", asked.sim.language) });
+      if (held && !byModel && !reading.actions.length && !reading.later?.length && !reading.forget) return hold(held.text, held.question, { ...held.reading, capped: reading.capped });
+      const question = !byModel || reading.ask || reading.doubt ? warningFor(asked.sim, reading) ?? reading.ask : null;
+      return question ? hold(text, question, reading) : fulfilWill(text, reading);
     },
     say(body) {
       const citizen = requireCitizen(body.to);
@@ -339,15 +387,21 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
       const result = village.sim.playerSay(citizen.id, text);
       return isObject(result) ? plain(result) : { ok: result !== false };
     },
-    attend: (body) => village.sim.attend(requireCitizen(body.to).id),
+    attend: (body) => village.sim.attend(requireCitizen(body.to).id, { keep: body.keep === true }),
 
     async rivalChat(body) {
-      const text = requireText(body.text);
       if (!village.rival) throw new HttpError(503, "no_rival", "There is no other god here");
-      if (thinking >= THINKING_AT_ONCE) throw new HttpError(429, "busy", "The other god is already answering several voices");
+      if (typeof body.confirm === "boolean") {
+        const settled = village.rival.settle(body.confirm, body.id);
+        if (!settled) return { ok: false, reply: "", results: [], expired: true };
+        sendStatus();
+        return { ok: true, reply: settled.reply, results: plain(settled.results), source: "player" };
+      }
+      const text = requireText(body.text);
+      if (thinking >= THINKING_AT_ONCE) throw new HttpError(429, "crowded", "The other god is already answering several voices");
       const answer = await asOne(() => village.rival.converse(text));
       sendStatus();
-      return { ok: true, reply: answer?.reply ?? "", results: plain(answer?.results ?? []) };
+      return { ok: true, reply: answer?.reply ?? "", results: plain(answer?.results ?? []), source: answer?.source, ...(answer?.ask && { ask: answer.ask }), ...(answer?.capped && { capped: true }) };
     },
     rivalSettings(body) {
       const { rival } = village;
@@ -357,6 +411,15 @@ export function createHost({ found, applyPower, interpretWill, gateway = null, b
       if (body.temper !== undefined) rival.setTemper(body.temper);
       sendStatus();
       return { ok: true, rival: rivalState() };
+    },
+    setBudget({ cap }) {
+      if (!budget?.choose) throw new HttpError(503, "no_budget", "This village does not spend on models");
+      const amount = typeof cap === "number" && cap >= 0 && cap <= MAX_CAP;
+      if (!amount && cap !== "off" && cap !== "env") throw new HttpError(400, "bad_budget", `cap must be a number from 0 to ${MAX_CAP}, "off" for no limit, or "env"`);
+      budget.choose(amount ? cap : cap === "off" ? Infinity : null);
+      const saved = saveNow();
+      sendStatus();
+      return { ok: true, saved: saved && store.persistent, budget: budget.status() };
     },
     setSim(body) {
       const { sim, mind, rival } = village;

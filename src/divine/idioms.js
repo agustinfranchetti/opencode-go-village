@@ -1,7 +1,8 @@
 import { ANIMAL_KINDS } from "../shared/content.js";
-import { findWords, firstWord, numberBefore, BUILDING_WORDS, ITEM_WORDS, NEED_WORDS, NODE_WORDS, SPECIES_WORDS } from "./lexicon.js";
-import { buildingCentre, landmark, livingCitizens } from "./resolve.js";
-import { W, defaultWild, each, isGroup, sizeOf, takePlace, targetsOf, xy } from "./grammar.js";
+import { findWords, firstWord, numberBefore, BUILDING_WORDS, ITEM_WORDS, NEED_WORDS, NODE_WORDS, PLACE_WORDS, SPECIES_WORDS } from "./lexicon.js";
+import { wantsNobodyLeft } from "./intent.js";
+import { buildingCentre, landmark, livingCitizens, resolveBuilding } from "./resolve.js";
+import { W, CREATE, defaultWild, each, isGroup, sizeOf, takePlace, targetsOf, xy } from "./grammar.js";
 
 const QUAKE = W("terremotos?|sismo|temblor|que tiemble (?:la tierra|todo)|earthquakes?|quake");
 const TORNADO = W("tornados?|huracan(?:es)?|ciclon(?:es)?|torbellino|hurricanes?|twisters?|cyclones?");
@@ -73,7 +74,7 @@ function controls(ctx) {
   return null;
 }
 
-function undoing({ previous }) {
+export function undoing({ previous }) {
   const actions = [];
   let stuck = false;
   for (const { power, params = {}, affected = [], building, law } of (previous?.results ?? []).filter((r) => r.ok)) {
@@ -131,6 +132,7 @@ function disasters(ctx) {
 
 function sparing(ctx) {
   const { masked, sim } = ctx;
+  if (wantsNobodyLeft(masked) && !ctx.people.length) return [{ power: "kill", citizen: "all" }];
   if (ONLY.test(masked) && ctx.people.length) {
     const keep = people(ctx);
     return [{ power: "kill", citizen: livingCitizens(sim).map((c) => c.id).filter((id) => !keep.includes(id)) }];
@@ -161,7 +163,7 @@ function hearts(ctx) {
     return [{ power: "persona", citizen: ids[0], trait: ctx.language === "en" ? `friend of the ${kind}, talks to them` : `${ctx.people[0].citizen.look?.gender === "m" ? "amigo" : "amiga"} de los ${kind}, les habla` }];
   }
   if (SPLIT.test(masked) && !firstWord(BUILDING_WORDS, masked)) {
-    if (ids.length >= 2) return [{ power: "bond", a: ids[0], b: ids[1], amount: -1.1 }];
+    if (ids.length >= 2) return [{ power: "bond", a: ids[0], b: ids[1], amount: ctx.stance === "spared" ? 0.8 : -1.1 }];
     const partner = ids.length === 1 && sim.citizen(ids[0])?.partnerId;
     if (partner) return [{ power: "bond", a: ids[0], b: partner, amount: -1.1 }];
   }
@@ -272,8 +274,22 @@ function course(sim, from, to, radius) {
   return points.filter((p) => p.x > 0 && p.y > 0 && p.x < sim.world.size && p.y < sim.world.size);
 }
 
+const ROAD = W("caminos?|senderos?|sendas?|calles?|rutas?|roads?|paths?|trails?|streets?");
+function roadEnds(ctx) {
+  const { masked, sim, people } = ctx;
+  const homes = people.map(({ citizen }) => sim.world.buildings.get(citizen.homeId)).filter(Boolean).map(buildingCentre);
+  const works = findWords(BUILDING_WORDS, masked).filter(({ id }) => !(homes.length && id === "house")).map(({ id }) => resolveBuilding(sim, id)).filter(Boolean).map(buildingCentre);
+  const marks = findWords(PLACE_WORDS, masked).map(({ id }) => landmark(sim, id)).filter(Boolean);
+  const ends = [...homes, ...works, ...marks];
+  return (ends.length === 1 ? [sim.world.center, ...ends] : ends).slice(0, 2).map(({ x, y }) => sim.world.nearestWalkable(x, y, 14)).filter(Boolean);
+}
+
 function terrain(ctx) {
   const { masked, sim } = ctx;
+  if (ROAD.test(masked) && CREATE.test(masked)) {
+    const ends = roadEnds(ctx);
+    if (ends.length === 2) return [{ power: "terraform", mode: "sand", radius: 0.7, points: ends.map(xy) }];
+  }
   if (PEAKS.test(masked) && TAKE_OFF.test(masked) && !firstWord(NODE_WORDS, masked) && !firstWord(BUILDING_WORDS, masked)) {
     const hill = landmark(sim, "hill") ?? defaultWild(sim);
     return [{ power: "terraform", mode: "lower", radius: 9, amount: 2.2, ...xy(hill) }];

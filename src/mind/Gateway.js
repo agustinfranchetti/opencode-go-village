@@ -5,10 +5,11 @@ import { ENDPOINTS, authHeaders, buildRequest, modelListUrl, parseResponse } fro
 import { createMockGateway } from "./MockGateway.js";
 
 const MINUTE = 60_000;
+const CHEAP_TIER = 3;
 const HOUR = 60 * MINUTE;
 const FLEXIBLE = new Set(["will", "converse", "god"]);
 const TIMEOUTS = { talk: 14_000, converse: 25_000, will: 25_000, whisper: 25_000, reply: 25_000, god: 45_000, plan: 40_000, check: 45_000 };
-const RETRIES = { talk: 1, converse: 1, will: 1, check: 0 };
+const RETRIES = { talk: 1, converse: 1, will: 1, check: 1 };
 const RETRYABLE = new Set(["timeout", "network", "server", "garbage", "empty", "rate_limit"]);
 const OUT_OF_CREDIT = /credit|balance|billing|insufficient|quota|token.?pass|payment|subscription/i;
 const USAGE_LIMIT = /usage.?limit|usage cap|quota|(hourly|daily|weekly|monthly|plan|spending|subscription|account).{0,12}limit/i;
@@ -17,7 +18,7 @@ const BAD_KEY = /(invalid|incorrect|wrong|missing|expired|revoked|disabled|no).{
 const REJECTS_THINKING = /reason|think|effort|output_config/i;
 const UNKNOWN_MODEL = /model.*(not found|not exist|unknown|invalid|not supported|unsupported|retired|deprecated)|(unknown|invalid|unsupported) model|no such model/i;
 
-const SERVICE = { opencode: "OpenCode Go", vercel: "Vercel AI Gateway" };
+export const SERVICE = { opencode: "OpenCode Go", vercel: "Vercel AI Gateway" };
 
 const WORDS = {
   es: {
@@ -87,6 +88,8 @@ export class GatewayError extends Error {
   }
 }
 
+const SENDABLE = /^[\x21-\x7e]+$/;
+const sentence = (text) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 const estimateTokens = (chars, charsPerToken) => Math.ceil(chars / charsPerToken);
 const roughly = (ms) => Math.ceil(ms / 10_000) * 10_000;
 const ewma = (previous, value) => (previous === null ? value : previous * 0.75 + value * 0.25);
@@ -168,6 +171,9 @@ export function createGateway(config, options = {}) {
   const words = WORDS[config.language] ?? WORDS.es;
   const keyName = (provider) => config.keyNames?.[provider] ?? (provider === "vercel" ? "AI_GATEWAY_API_KEY" : "OPENCODE_API_KEY");
   const badKey = (provider, status) => new GatewayError("auth", words.auth(SERVICE[provider], keyName(provider)), { status });
+  const demandKey = (provider) => {
+    if (!SENDABLE.test(config.keys[provider] ?? "")) throw badKey(provider);
+  };
   let budget = options.budget ?? createBudget({ usdPerHour: config.budgetUsdPerHour, now });
   const sessionBase = options.sessionId ?? `village-${randomUUID()}`;
   const slots = createSlots({ total: 8, reservedForPlayer: 2, perModel: 2 });
@@ -287,6 +293,7 @@ export function createGateway(config, options = {}) {
   }
 
   async function send(model, { system, user, maxTokens, sessionId, timeoutMs }) {
+    demandKey(model.provider);
     const built = buildRequest(model, {
       system, user, sessionId,
       limit: limitFor(model, maxTokens),
@@ -296,16 +303,19 @@ export function createGateway(config, options = {}) {
     });
     const controller = new AbortController();
     const timer = clock.setTimeout(() => controller.abort(), timeoutMs);
+    const cut = new Promise((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true }));
     let response;
     let text;
     try {
-      response = await request(built.url, {
+      const sending = request(built.url, {
         method: "POST",
         headers: built.headers,
         body: JSON.stringify(built.body),
         signal: controller.signal,
+        redirect: "error",
       });
-      text = await response.text();
+      response = await Promise.race([sending, cut]);
+      text = await Promise.race([response.text(), cut]);
     } catch (error) {
       if (controller.signal.aborted) throw new GatewayError("timeout", words.timeout(Math.round(timeoutMs / 1000)));
       throw new GatewayError("network", words.network(redact(error.cause?.code ?? error.message)));
@@ -468,8 +478,23 @@ export function createGateway(config, options = {}) {
     return preferred && !unavailableReason(preferred) && affordable(preferred) ? preferred.id : null;
   }
 
+  function everydayModel(ownId, purpose, size, turn) {
+    const own = modelById(ownId);
+    const cost = (model) => estimate(model, size).expected;
+    if (!own || cost(own) <= (budget.priceCeiling?.(purpose) ?? Infinity)) return ownId;
+    const ready = pool.filter((model) => !model.slow && cost(model) > 0 && !unavailableReason(model));
+    if (!ready.length) return ownId;
+    const cheapest = Math.min(...ready.map(cost));
+    const cheap = ready.filter((model) => cost(model) <= cheapest * CHEAP_TIER);
+    if (cost(own) <= cheapest * CHEAP_TIER) return ownId;
+    const family = cheap.filter((model) => model.family === own.family);
+    const choices = family.length ? family : cheap;
+    return choices[turn % choices.length].id;
+  }
+
   async function getJson(provider, url) {
-    const response = await request(url, { headers: authHeaders(provider, config.keys[provider]), signal: AbortSignal.timeout(15_000) });
+    demandKey(provider);
+    const response = await request(url, { headers: authHeaders(provider, config.keys[provider]), redirect: "error", signal: AbortSignal.timeout(15_000) });
     const text = await response.text();
     if (response.status === 401 || (response.status === 403 && BAD_KEY.test(text))) throw badKey(provider, response.status);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -549,7 +574,7 @@ export function createGateway(config, options = {}) {
 
   function headline(providers) {
     const troubled = Object.values(providers).filter((provider) => provider.state === "paused");
-    return troubled.length ? troubled.map((provider) => `${provider.reason}.`).join(" ") : providerStates.get("vercel")?.paying ? `${words.paying}.` : null;
+    return troubled.length ? troubled.map((provider) => sentence(provider.reason)).join(" ") : providerStates.get("vercel")?.paying ? `${words.paying}.` : null;
   }
 
   function missing() {
@@ -613,6 +638,7 @@ export function createGateway(config, options = {}) {
     status,
     canThink,
     pickModel,
+    everydayModel,
     missing,
     pollCredits,
     get budget() {

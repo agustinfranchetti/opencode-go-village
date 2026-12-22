@@ -284,14 +284,16 @@ export function resolveAction(choice, options, people = []) {
 
   const id = String(source.action ?? source.type ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (!ACTION_IDS.includes(id)) return { action: null, error: "unknown_action" };
-  const candidates = options.filter((option) => option.action === id);
-  if (!candidates.length) return { action: null, error: "not_possible_now" };
-
-  const flat = { ...(typeof source.params === "object" ? source.params : null), ...source };
+  const flat = { ...(typeof source.params === "object" ? source.params : null), ...source, action: id };
+  delete flat.params;
+  delete flat.type;
   if (flat.to !== undefined) flat.to = resolvePerson(flat.to, people) ?? flat.to;
+  const candidates = options.filter((option) => option.action === id);
+  if (!candidates.length) return { action: null, error: "not_possible_now", unlisted: flat };
+
   const fixed = Object.keys(ACTIONS[id].params).filter((key) => !FREE_PARAMS.includes(key) && flat[key] !== undefined && flat[key] !== null && flat[key] !== "");
   const matching = candidates.filter((option) => fixed.every((key) => foldName(option.params?.[key] ?? "") === foldName(flat[key])));
-  if (!matching.length) return { action: null, error: "not_possible_now" };
+  if (!matching.length) return { action: null, error: "not_possible_now", unlisted: flat };
   return { action: fromOption(matching[0], flat) };
 }
 
@@ -362,12 +364,13 @@ export function parseReply(text, { options = [], people = [], selfId = null, rep
   }
   const raw = found.value;
   if (found.truncated) closeCutSentence(raw);
-  const { action, error } = resolveAction(raw.do, options, others);
+  const { action, error, unlisted } = resolveAction(raw.do, options, others);
   return {
     thought: inLanguage(cleanSpeech(raw.thought, 180)),
     say: readSay(raw.say, { people: others, replyTo, self, language }),
     action,
     actionError: error ?? null,
+    unlisted: unlisted ?? null,
     goal: inLanguage(cleanSpeech(raw.goal, 120)),
     feel: readFeelings(raw.feel, others, selfId),
     opinion: inLanguage(cleanSpeech(raw.opinion, 120)),

@@ -50,6 +50,13 @@ CREATE INDEX IF NOT EXISTS chronicle_by_village ON chronicle(village, id);
 CREATE INDEX IF NOT EXISTS chronicle_by_type ON chronicle(village, type, id);
 `;
 
+export class OldNode extends Error {
+  constructor() {
+    super(`Node.js 22.5 or newer is needed; this is ${process.versions.node}. Get it from https://nodejs.org`);
+    this.code = "OLD_NODE";
+  }
+}
+
 export async function openSqlite() {
   const emitWarning = process.emitWarning;
   process.emitWarning = (warning, ...rest) => {
@@ -57,6 +64,8 @@ export async function openSqlite() {
   };
   try {
     return await import("node:sqlite");
+  } catch (error) {
+    throw error.code === "ERR_UNKNOWN_BUILTIN_MODULE" ? new OldNode() : error;
   } finally {
     process.emitWarning = emitWarning;
   }
@@ -118,7 +127,7 @@ export function keeperOf(db) {
 export class VillageInUse extends Error {
   constructor(file, { pid, machine }) {
     super(`${path.basename(file)} is already being lived in by another server (process ${pid} on ${machine}). Close that one first, or set VILLAGE_DB to another file.`);
-    this.code = "VILLAGE_IN_USE";
+    Object.assign(this, { code: "VILLAGE_IN_USE", file: path.basename(file), pid, machine });
   }
 }
 

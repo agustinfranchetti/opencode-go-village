@@ -427,6 +427,8 @@ function destroy(ctx) {
   const { sim, raw, by } = ctx;
   const ref = raw.target ?? raw.building ?? raw.id ?? raw.citizen;
   const limit = Math.round(numberIn(raw.count, 1, 500, 500));
+  const spared = new Set([raw.except ?? []].flat());
+  const unspared = (list) => list.filter(({ id }) => !spared.has(id));
   const point = readPoint(sim, { x: raw.x, y: raw.y });
   const wipe = (animals, label) => {
     const gone = animals.slice(0, limit);
@@ -445,7 +447,7 @@ function destroy(ctx) {
     const at = buildingCentre(list[0]);
     const fuel = raw.fire === true ? list.filter((b) => canBurn(b)) : [];
     if (fuel.length) {
-      const lit = fuel.filter((b) => ignite(sim, b, "bolt"));
+      const lit = fuel.filter((b) => ignite(sim, b, "god"));
       for (const b of lit) (b.fire = 0.4, touchBuilding(sim, b));
       if (!lit.length) return fail("already_burning", { asked: label });
       return done({ target: label, kind: lit[0].kind, name: lit[0].name ?? null, count: lit.length, fire: true, ...spot(at) }, lit.map((b) => b.id), {
@@ -483,11 +485,10 @@ function destroy(ctx) {
   const named = [...sim.world.buildings.values()].find((b) => b.name && fold(b.name) === text.trim());
   if (named) return raze([named], named.id);
   if (/^(all_buildings|todos los edificios|all buildings)$/.test(text) && sim.world.buildings.size) {
-    const spared = [raw.except ?? []].flat();
-    const doomed = [...sim.world.buildings.values()].filter((b) => !spared.includes(b.id));
+    const doomed = unspared([...sim.world.buildings.values()]);
     return doomed.length ? raze(doomed, "all_buildings") : fail("nothing_there", { asked: "all_buildings" });
   }
-  if (/^(all_animals|animales|todos los animales|all animals|animals)$/.test(text)) return wipe([...sim.wildlife.animals], "animals");
+  if (/^(all_animals|animales|todos los animales|all animals|animals)$/.test(text)) return wipe(unspared(sim.wildlife.animals), "animals");
   const species = ANIMAL_KINDS[text] ? text : firstWord(SPECIES_WORDS, text);
   if (species === "fish") {
     if (sim.wildlife.fish <= 0) return fail("nothing_there", { asked: "fish" });
@@ -495,11 +496,11 @@ function destroy(ctx) {
     sim.wildlife.fish -= count;
     return done({ target: "fish", count }, [], { deed: { kind: "harm", strength: 0.4, at: landmark(sim, "lake") ?? sim.world.center } });
   }
-  if (species) return wipe(sim.wildlife.animals.filter((a) => a.kind === species).sort((a, b) => distance(a, origin) - distance(b, origin)), species);
+  if (species) return wipe(unspared(sim.wildlife.animals).filter((a) => a.kind === species).sort((a, b) => distance(a, origin) - distance(b, origin)), species);
   const kind = BUILDINGS[text] ? text : firstWord(BUILDING_WORDS, text);
   if (kind) {
-    const list = [...sim.world.buildings.values()].filter((b) => b.kind === kind).sort((a, b) => distance(buildingCentre(a), origin) - distance(buildingCentre(b), origin));
-    const wanted = list.slice(0, Math.round(numberIn(raw.count, 1, 500, 1)));
+    const list = unspared([...sim.world.buildings.values()]).filter((b) => b.kind === kind).sort((a, b) => distance(buildingCentre(a), origin) - distance(buildingCentre(b), origin));
+    const wanted = list.slice(0, Math.round(numberIn(raw.count, 1, 500, raw.count === "all" || spared.size ? 500 : 1)));
     return wanted.length ? raze(wanted, wanted.length > 1 ? kind : wanted[0].id) : fail("nothing_there", { asked: kind });
   }
   const node = NODE_KINDS[text] ? text : firstWord(NODE_WORDS, text);
@@ -1036,7 +1037,7 @@ function law(ctx) {
   const { sim, raw, by } = ctx;
   const text = cleanLine(raw.text, 160);
   const known = raw.effect && Object.hasOwn(LAW_WORDS, raw.effect) ? raw.effect : null;
-  const effect = known ?? lawEffectOf(text);
+  const effect = known ?? (raw.effect === "none" ? null : lawEffectOf(text));
   if (!text && !effect) return fail("missing_text");
   if (effect && sim.society.hasLaw(effect)) return fail("already_law", { effect });
   const result = sim.society.enact(text, effect, by);
@@ -1045,13 +1046,18 @@ function law(ctx) {
   return done({ text: enacted.text ?? text, effect: enacted.effect ?? null, law: enacted.id ?? null }, livingCitizens(sim).map((c) => c.id), { deed: { kind: "wonder", strength: 0.3, at: sim.world.center, everywhere: true } });
 }
 
-export const lawEffectOf = (text) => inferEffect(fold(text));
+const FORBIDS = /prohib|nadie|(?<!\p{L})no (?:se |a la |al )?|no one|nobody|ban|forbid|proteg|protej|protect|cuid|illegal|ilegal|sin /u;
+const FREES = /permit|allow|libre|free to|(?<!\p{L})(?:(?:nadie|nobody|no one|no|ya no|not) (?:\p{L}+ ){0,2}(?:prohib|forbid|ban)|ya se puede|(?<!no )se puede|(?:todos|cualquiera|everyone|anyone) (?:puede|can|may)|(?:termin|acab|fin|levant|abol|derog|lift|end|repeal)\p{L}* )/u;
+const LIFTED = /(?<!\p{L})(?:no|ya no|nunca|basta|fin|final|sin|nadie|fuera|(?:termin|acab|abol|derog|levant|sac|quit|prohib|ech|expuls|lift|end|repeal|abolish|forbid|ban|cancel|kick)\p{L}*|without|out|nobody|no one)(?: (?:mas|more|de|del|el|la|los|las|al|a|con|the|any|to|in|out|un|una|hay|habra|haya|esta|(?:recib|entr|acept|dej|acog|dar|dan|da|welcom|let|accept|receiv)\p{L}*))* $/u;
+const LIFTED_LATER = /^(?: \p{L}+){0,2}? (?:(?:se )?(?:termin|acab)\p{L}*|ya no|no va mas|(?:queda|quedan|esta|estan) (?:sin efecto|prohib|abolid|derogad|cancelad)\p{L}*|(?:is|are) (?:over|forbidden|banned)|ends?)(?!\p{L})/u;
 
-function inferEffect(text) {
-  const effect = firstWord(LAW_WORDS, text);
-  const allows = /(?<![a-z])(permit|allow|libre|free to)/.test(text);
-  if (effect === "ban_hunting" || effect === "protect_forest") return allows ? null : /prohib|nadie|no se|no one|nobody|ban|forbid|proteg|protect|cuid|illegal|ilegal|no hunting/.test(text) ? effect : null;
-  return effect;
+export function lawEffectOf(source) {
+  const text = fold(source);
+  const hit = findWords(LAW_WORDS, text)[0];
+  if (!hit) return null;
+  const forbidden = ["ban_hunting", "protect_forest"].includes(hit.id) || (hit.id === "curfew" && !/queda|curfew/.test(hit.word));
+  if (forbidden) return FORBIDS.test(text) && !FREES.test(text) ? hit.id : null;
+  return LIFTED.test(text.slice(0, hit.index)) || LIFTED_LATER.test(text.slice(hit.index + hit.word.length)) ? null : hit.id;
 }
 
 function repeal(ctx) {

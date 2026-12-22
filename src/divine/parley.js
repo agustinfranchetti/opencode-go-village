@@ -1,11 +1,11 @@
 import { ANIMAL_KINDS } from "../shared/content.js";
-import { isHarmful } from "./policy.js";
+import { isHarmful } from "./harm.js";
 import { interpretLocally } from "./interpret.js";
 import { buildingLabel, animalLabel, whoIs } from "./describe.js";
 import { firstWord, fold, SPECIES_WORDS } from "./lexicon.js";
 import { matchCitizens, resolveCitizens } from "./resolve.js";
 
-const STOP = /\b(basta|no (?:me |nos |los |las |le |les |lo |la |mas )?(?:toques|tocas|mates|matas|mandes|mandas|hagas|haces|lastimes|lastimas|ataques|atacas|quemes|destruyas|rompas|metas|tires|tiras|traigas|castigues|castigas|asustes|uses|dictes|envies|vuelvas)|(?:deja|dejes|dejas|dejalos|dejalas|dejalo|dejala)(?: [a-z]+){0,3} (?:de|en paz|tranquil[oa]s?)|dejalos|dejalas|dejalo|dejala|para de|paras de|parala|cortala|nunca mas|no quiero (?:mas|ver)|stop|don'?t|do not|leave [a-z ]+ alone|never|no more|quit)\b/;
+const STOP = /\b(basta|no (?:me |nos |los |las |le |les |lo |la |mas )?(?:toques|tocas|mates|matas|mandes|mandas|hagas|haces|lastimes|lastimas|ataques|atacas|quemes|destruyas|rompas|metas|tires|tiras|traigas|castigues|castigas|asustes|uses|dictes|envies|vuelvas)|(?:deja|dejes|dejas|dejalos|dejalas|dejalo|dejala)(?: [a-z]+){0,3} (?:de|en paz|tranquil[oa]s?)|dejalos|dejalas|dejalo|dejala|para de|paras de|parala|cortala|nunca mas|no quiero (?:mas|ver|que)|no (?:dejes|permitas|hagas) que|que (?:nadie|no)|evit(?:a|es|emos)|jamas|nunca (?:toques|mates|lastimes)|stop|don'?t|do not|leave [a-z ]+ alone|never|no more|quit)\b/;
 const HANDS_OFF = /\b(no toco|no voy a|no (?:los |las |lo |la |le |les )?(?:mato|lastimo|ataco|castigo|molesto)|dejo (?:de|en paz)|prometo no|won'?t|will not|not (?:touch|hurt|harm|kill)|leave [a-z ]+ alone|stop)\b/;
 const DEALS = [
   { find: /^(?:y )?si (?:vos |tu )?(.+?)[,;]? (?:entonces |yo )(.+)$/d, ours: 1, theirs: 2 },
@@ -33,7 +33,7 @@ const MUSING = /^(?:hoy |today )?(?:me (?:aburro|siento|gusta|da|parece)|estoy|a
 const YES = /^(si|sii+|dale|trato|trato hecho|hecho|acepto|de acuerdo|ok|okay|bueno|va|yes|deal|agreed|fine|sure|done)[.! ]*$/;
 const GREETING = /^(?:hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hey|ey|hi|hello|greetings|saludos|che)\b/;
 const THANKS = /\b(gracias|thanks|thank you|te lo agradezco)\b/;
-const PRAISE = /\b(sos (?:el mejor|genial|un genio|grande|increible|sabio|hermoso)|te admiro|te respeto|me caes bien|buen trabajo|bien hecho|te quiero|well done|good job|you are (?:great|wise|amazing|the best)|i (?:like|respect|admire|love) you)\b/;
+const PRAISE = /\b(sos (?:el mejor|genial|un genio|grande|increible|sabio|hermoso)|(?:te|los|las|lo|la) perdono|i forgive you|te admiro|te respeto|me caes bien|buen trabajo|bien hecho|te quiero|well done|good job|you are (?:great|wise|amazing|the best)|i (?:like|respect|admire|love) you)\b/;
 const INSULT = /\b(idiota|tonto|estupido|imbecil|inutil|pelotudo|boludo|basura|cobarde|debil|patetico|payaso|ridiculo|te odio|callate|moron|idiot|stupid|useless|coward|weak|pathetic|clown|trash|loser|i hate you|shut up)\b/;
 
 export function readAvoid(sim, text) {
@@ -128,7 +128,7 @@ export function readParley(sim, input, language) {
   const text = String(input ?? "").normalize("NFC").replace(/\s+/g, " ").replace(/^[¿¡\s]+/, "").trim().slice(0, 600);
   const plain = fold(text);
   if (!plain) return { kind: "empty" };
-  const asks = QUESTION.test(plain) || (/\?\s*$/.test(plain) && !/^(?:me |nos |le |les |lo )?(?:podes|podrias|puedes|queres|can you|could you|would you|will you)/.test(plain));
+  const asks = (QUESTION.test(plain) && !/^que(?! [^?]*\?)\s/i.test(text)) || (/\?\s*$/.test(plain) && !/^(?:me |nos |le |les |lo )?(?:podes|podrias|puedes|queres|can you|could you|would you|will you)/.test(plain));
   for (const { find, ours, theirs } of DEALS) {
     const match = find.exec(plain);
     if (!match) continue;

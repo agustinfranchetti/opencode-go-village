@@ -101,9 +101,9 @@ const MOCK_COLORS = [
   "#a3e635", "#22d3ee", "#fdba74", "#8b5cf6", "#34d399", "#e11d48", "#f59e0b", "#0ea5e9", "#d6d3d1",
 ];
 
-const GOD_PREFERENCE = {
-  opencode: ["opencode:claude-haiku-5-5", "opencode:glm-5.3-flash"],
-  vercel: ["vercel:zai/glm-5.3-flash", "vercel:deepseek/deepseek-v4.1-flash"],
+const READERS = {
+  opencode: ["claude-haiku-5-5", "gpt-6-luna", "glm-5.3-flash", "deepseek-v4.1-flash", "qwen3.8-flash", "minimax-m3.1-flash", "gpt-5.6-luna", "hy4-flash", "muse-ember-1.1", "longcat-2.5"],
+  vercel: ["zai/glm-5.3-flash", "deepseek/deepseek-v4.1-flash", "anthropic/claude-haiku-5.5", "openai/gpt-6-luna", "google/gemini-3.8-flash", "mistral/mistral-5-flash", "amazon/ergo-1.0", "zai/glm-5.3"],
 };
 
 const byId = new Map([...MODELS, MOCK_MODEL].map((model) => [model.id, model]));
@@ -187,16 +187,34 @@ function chooseGodModel(config, usable, warnings, missing) {
     if (chosen && config.providers.includes(chosen.provider) && !missing.has(chosen.id)) return chosen.id;
     warnings.push(wordsFor(config).god(config.godModel, nearestModel(config.godModel, config, missing)));
   }
-  for (const provider of config.providers) {
-    const preferred = GOD_PREFERENCE[provider].find((id) => usable.some((model) => model.id === id));
-    if (preferred) return preferred;
-  }
-  return usable[0]?.id ?? MOCK_MODEL.id;
+  return rankReaders(usable, config.providers)[0]?.id ?? MOCK_MODEL.id;
+}
+
+function rankReaders(models, providers = Object.keys(READERS)) {
+  const place = (model) => {
+    const order = READERS[model.provider]?.indexOf(model.remoteId) ?? -1;
+    return order < 0 ? 1000 + (model.slow ? 1000 : 0) + model.price.out : providers.indexOf(model.provider) * 100 + order;
+  };
+  return [...models].sort((a, b) => place(a) - place(b));
+}
+
+export function chooseReader(gateway, first, { purpose = "will", size = {}, after = null } = {}) {
+  const fits = (id) => !gateway.pickModel || gateway.pickModel(id, purpose, size) === id;
+  const ready = (id) => { const state = gateway.canThink?.(id, purpose, size); return !state || state.ok || state.kind === "budget"; };
+  if (!after && ready(first)) return first;
+  const failed = modelById(after ?? first);
+  const others = rankReaders(gateway.assignable?.() ?? []).filter(({ id }) => id !== after && fits(id));
+  if (after && after !== first && ready(first)) return first;
+  const elsewhere = (model) => model.provider !== failed?.provider;
+  const another = (model) => model.family !== failed?.family;
+  const best = after ? others.find((model) => elsewhere(model) && another(model)) ?? others.find(another) ?? others.find(elsewhere) ?? others[0] : others[0];
+  return best?.id ?? first;
 }
 
 export function buildRoster(config, { missing = new Set() } = {}) {
   const warnings = [];
   let models;
+  let readers = [];
   if (config.mock) {
     models = Array.from({ length: config.maxCitizens }, (_, i) => ({ ...MOCK_MODEL, color: MOCK_COLORS[i % MOCK_COLORS.length] }));
   } else {
@@ -205,9 +223,10 @@ export function buildRoster(config, { missing = new Set() } = {}) {
       warnings.push(wordsFor(config).none);
       usable = availableModels({ ...config, models: [] }, { missing });
     }
+    readers = usable;
     models = spreadInstances(usable, config.instancesPerModel, config.maxCitizens);
   }
-  const godModel = chooseGodModel(config, models, warnings, missing);
+  const godModel = chooseGodModel(config, readers, warnings, missing);
   for (const warning of warnings) if (!config.warnings?.includes(warning)) config.warnings?.push(warning);
   const citizens = models.map((model, i) => ({
     id: `v${i + 1}`,

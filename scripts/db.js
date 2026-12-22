@@ -1,21 +1,30 @@
 #!/usr/bin/env node
-// npm run db — inspect the village database
-import { DatabaseSync } from "node:sqlite";
-import path from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { DATA_FILE } from "../src/server/start.js";
+import { SAVE_VERSION, openSqlite } from "../src/store/Store.js";
 
-const p = path.join("data", "village.db");
-try {
-  const db = new DatabaseSync(p);
-  const citizens = db.prepare("SELECT COUNT(*) as c FROM citizens").get().c;
-  console.log(`Citizens in DB: ${citizens}`);
-  const types = db.prepare("SELECT type, COUNT(*) as c FROM events GROUP BY type ORDER BY c DESC").all();
-  if (types.length) {
-    console.log("\nEvents by type:");
-    types.forEach((r) => console.log(`  ${r.type}: ${r.c}`));
-  }
-  const kv = db.prepare("SELECT key FROM kv").all();
-  if (kv.length) console.log(`\nStored: ${kv.map((r) => r.key).join(", ")}`);
-  db.close();
-} catch (e) {
-  console.log("No database found. Run `npm start` first.");
+const file = process.env.VILLAGE_DB || DATA_FILE;
+if (!existsSync(file)) {
+  console.log("There is no saved village yet. Run npm start first.");
+  process.exit(0);
 }
+
+const { DatabaseSync } = await openSqlite();
+const db = new DatabaseSync(file, { readOnly: true });
+const hasTable = (name) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+
+console.log(`${file} (${(statSync(file).size / 1048576).toFixed(1)} MB)`);
+if (!hasTable("saves")) {
+  console.log("This database belongs to an older version. The next start leaves it untouched and founds a new village beside it.");
+} else {
+  console.log("\nSaves");
+  for (const row of db.prepare("SELECT id, version, village, day, saved_at, length(data) AS size FROM saves ORDER BY id DESC").all()) {
+    const note = row.version === SAVE_VERSION ? "" : `  (version ${row.version}, ignored)`;
+    console.log(`  #${row.id}  day ${row.day}  ${new Date(row.saved_at).toLocaleString()}  ${(row.size / 1024).toFixed(0)} KB  ${row.village.slice(0, 8)}${note}`);
+  }
+  console.log("\nChronicle");
+  for (const row of db.prepare("SELECT type, COUNT(*) AS n FROM chronicle GROUP BY type ORDER BY n DESC").all()) {
+    console.log(`  ${row.type.padEnd(12)} ${row.n}`);
+  }
+}
+db.close();

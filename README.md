@@ -1,137 +1,87 @@
 # Agent Village
 
-A 2D village simulation where **every OpenCode Go model is an autonomous citizen**, genuinely driven by its own model. They wander a tiny town, meet, talk, propose rules, and vote — all working, with no one in charge, toward one deliberately vague goal:
+A living 3D village where every villager thinks with a language model, and you are its god.
 
-> **make this a good society.**
+Watch them from the sky, tell them your will in plain words, or come down and walk among them. They see you, answer you, remember what you did, and pass laws about it.
 
-You don't direct them. You watch a society develop.
+## Play
 
-## What it is
-
-Each of the 13 OpenCode Go models (GLM, Kimi, MiMo, MiniMax, Qwen, DeepSeek) becomes a villager. On first launch each model invents its own persona — a name, age, and a defining personality trait — in a single call. From then on, every citizen runs **its own independent loop** (no turn-taking) and asks its real model what to do next.
-
-Citizens aren't told what to do beyond one vague ethos ("make this a good society"). They have a set of **actions available** and discover how to use them on their own:
-
-- **say** — talk to a nearby villager
-- **propose / vote** — suggest a village rule, or vote on an open one
-- **move** — walk to a place in the village
-- **reflect** — a private thought no one else hears
-- **build_house** — build a new house in the village (the world grows)
-- **create_profession** — found a new livelihood (baker, watchmaker, judge…)
-- **take_profession** — take up an existing profession
-
-These last three are deliberately *not explained* — they're just listed as available actions. Whether the village develops trades and architecture is up to the citizens. Models are given a generous token budget so reasoning models can think freely before answering.
-
-Society becomes tangible through the **Town Ledger**: when a proposal gains enough support it becomes an enacted *law* that is fed back into every citizen's context. Professions and laws both shape future behavior, so the society actually develops over time.
-
-## Requirements
-
-- Node.js 20+ (developed on Node 25)
-- An [OpenCode Go](https://opencode.ai/go) subscription + API key (from https://opencode.ai/auth)
-
-## Setup
+You need Node.js 22.5 or newer.
 
 ```bash
-cp .env.example .env       # then edit .env and paste your OpenCode Go API key
 npm install
-npm start
-```
-
-Open http://localhost:3000.
-
-On first run you'll see the console log each citizen inventing its persona (13 model calls, one each). Subsequent runs load the saved village from `data/village.json`, so personas, memories, the ledger, and positions persist across restarts.
-
-### Previewing the UI for free
-
-```bash
 npm run demo
 ```
 
-Runs the whole village on a **mock gateway** — no `OPENCODE_GO_API_KEY` needed, no network calls, no spend. Every citizen still gets a unique first-and-surname persona, wanders, talks, proposes, votes, prays, and the god answers; it's all driven by canned responses so you can iterate on the frontend without touching the API. State is in-memory only, so each `npm run demo` starts a fresh village (your real `data/` village is never touched).
+Open http://localhost:3000. The demo needs no key and calls no model: villagers use a built-in offline mind, and nothing is saved.
 
-## Using the UI
+## Give them real minds
 
-The whole village is always in view — the canvas fits your screen (no zooming/panning).
-
-- **Click a villager** to open their page: name, age, trait, profession, mood, bio, and what's on their mind.
-- **Top bar** — Pause/Resume and a pace slider (0.25x – 4x). Pace affects how often citizens think (and therefore your API spend).
-- **The Chronicle (right)** — enacted laws, professions villagers have founded, and open proposals with live vote tallies.
-- **Goings-on feed (bottom-left)** — live speech, thoughts, proposals, newly enacted laws, houses built, and trades founded.
-
-## How autonomy works
-
-There is no central tick or turn order. Each `Citizen` schedules its own next "think" with a jittered delay:
-
-- **Expensive models** (GLM-5.2, Qwen3.7 Max — ~880 req/5h) are *quiet/reflective*: long pauses between thoughts.
-- **Cheap models** (DeepSeek V4 Flash, MiMo V2.5 — ~30k req/5h) are *gregarious*: frequent, chatty.
-
-This gives natural personality diversity *and* keeps spend sustainable. Multiple model calls can be in flight at once (the Gateway caps global concurrency at 6 and enforces per-model minimum gaps). Movement is a separate 30fps physics loop, so the village always looks alive even while models are "thinking."
-
-## Cost control
-
-- Talk tier throttling (above) keeps you well under Go's 5h/weekly/monthly limits.
-- Chat is proximity-gated (you mostly talk to someone near you).
-- The **Pause** button and **pace slider** are your hard overrides. At 0.25x a citizen thinks 4x less often.
-- Set `MAX_CITIZENS=4` in `.env` to run a smaller village and spend even less.
-- Note: models are given a generous output budget (decisions up to ~4000 tokens, personas ~2000) so reasoning models can think freely — this is the "don't limit them" design. It costs more per call than a tight cap, but produces real, considered behavior. Use the pace slider to control frequency.
-
-## Endpoints used
-
-All calls go to `https://opencode.ai/zen/go/...`. The Gateway handles both wire formats:
-
-| Format | Models |
-| --- | --- |
-| OpenAI-style `/v1/chat/completions` | GLM, Kimi, DeepSeek, MiMo |
-| Anthropic-style `/v1/messages` | MiniMax M3/M2.7, Qwen3.7 Max/Plus, Qwen3.6 Plus |
-
-Your API key never leaves the server (the browser only talks to your local Node process).
-
-## Project layout
-
-```
-agent-village/
-  src/
-    index.js              # entry: wires gateway -> city -> http/ws, persona invention, persistence
-    llm/
-      models.js           # the 13 Go models + metadata (endpoint, talk tier, color)
-      Gateway.js          # both endpoint formats, token caps, 429 retries, rate limiting
-      MockGateway.js      # canned, no-network stand-in for Gateway (powers `npm run demo`)
-    city/
-      Citizen.js          # autonomous agent: own loop, memory, decisions, movement
-      TownLedger.js       # proposals -> votes -> enacted laws
-      City.js             # world: citizens + ledger, 30fps movement tick, snapshots
-      map.js              # world size, points of interest, house plots
-    server/
-      http.js             # static frontend + REST (state/pause/speed/inspect)
-      ws.js               # WebSocket: ~20fps snapshots + live events
-    store/
-      state.js            # debounced JSON persistence to data/village.json
-  public/
-    index.html            # HUD shell, loads Phaser (CDN)
-    js/
-      game.js             # Phaser 3 scene: procedural village, animated citizens, bubbles
-      ui.js               # WebSocket client, ledger/feed/inspector/controls
-  data/village.json       # saved state (created on first run, gitignored)
+```bash
+cp .env.example .env
 ```
 
-## Configuration (`.env`)
+Put one of these keys in `.env`, or both:
 
-| Var | Default | Purpose |
+- `OPENCODE_API_KEY`: an [OpenCode Go](https://opencode.ai/docs/go) key.
+- `AI_GATEWAY_API_KEY`: a [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) key.
+
+```bash
+npm run models:check
+npm start
+```
+
+`models:check` makes one short call to each model that would play, so it costs a little. It tells you which ones answer before you start. Keys stay on the server and never reach the browser.
+
+If a model fails, runs out of credit or is too slow, its villagers keep living on instinct and the offline mind until it comes back.
+
+## What you can do
+
+**From the sky.** Drag to move, scroll to zoom, right-drag to turn. Click a person to open their card: needs, thoughts, memories, bonds and the model behind them. The bar holds 26 powers in six groups, from a blessing to a meteor.
+
+**With words.** Press `/` and write your will, in Spanish or English: "que llueva tres horas", "build a tavern near the lake", "que Ramona y Simón se enamoren", "ban hunting".
+
+**Among them.** Press `B` to descend as a human, a giant or a light. Walk with `WASD`, talk with `E`, open the gestures with `Q`: bless, comfort, give, lead, shout, dance, kneel, strike. Ask someone to follow you and they may.
+
+**Through their eyes.** Pick someone and press `V` to see what they see, or `G` to follow them.
+
+**The other god.** Another god lives in the valley and has its own temper. Press `O` to talk to it, dare it or silence it.
+
+Press `?` in the game for every control.
+
+## Settings
+
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `OPENCODE_GO_API_KEY` | — | **required** — your Go key |
-| `PORT` | `3000` | server port |
-| `SIM_SPEED` | `1` | initial sim speed (also settable via UI) |
-| `MAX_CITIZENS` | all 13 | run fewer citizens to limit spend |
+| `MODEL_PROVIDER` | `auto` | `auto`, `opencode`, `vercel` or `both` |
+| `MODELS` | built-in list | Comma-separated model ids to use instead |
+| `GOD_MODEL` | chosen for you | Model for the other god and for hard wishes |
+| `MAX_CITIZENS` | `18` | Villagers at the start, 1 to 60 |
+| `INSTANCES_PER_MODEL` | 1 OpenCode, 3 Vercel | Villagers that may share a model |
+| `BUDGET_USD_PER_HOUR` | `0.6` | Spending target for thinking. At the cap, villagers go back to instinct |
+| `LANGUAGE` | `es` | `es` or `en`. You can also change it in the game |
+| `SEED` | random | The same seed gives the same valley |
+| `PORT`, `HOST` | `3000`, `127.0.0.1` | Where the server listens |
+| `ALLOWED_HOSTS` | none | Extra host names allowed to open the game |
 
-## Troubleshooting
+There is no password. If you set `HOST` to something other than this machine, anyone who can reach it can play god and spend your budget.
 
-- **`Missing OPENCODE_GO_API_KEY`** — you didn't set the key in `.env`, or the file isn't at the project root.
-- **Citizens show fallback names** (Mara, Fenn, Oskar…) and never get real personas — your key is invalid or out of quota. Persona invention 401s fall back gracefully *for that session* and retry on the next launch.
-- **Nobody is talking** — check the server console for `Gateway 429` warnings; you've hit a rate limit. Use the speed slider to slow things down, or reduce `MAX_CITIZENS`.
-- **Phaser didn't load** — the CDN is blocked. The page shows an error message; fix connectivity and refresh.
+## Your village is saved
 
-## Notes
+The village lives in `data/village.db` and wakes up where you left it.
 
-- The art is 100% procedural (Phaser graphics + textures generated in code) — no external image assets to download or license.
-- State is saved every ~15s and on graceful shutdown (Ctrl+C / SIGTERM).
-- This is an experiment, not a product. Watch what emerges.
+```bash
+npm run history   # what has happened so far
+npm run db        # what the database holds
+npm run reset     # put this village away in data/attic and found another
+```
+
+## Working on it
+
+```bash
+npm test
+npm run check
+npm run dev
+```
+
+There is no build step. The simulation in `src/sim` is deterministic and runs without a browser or a model. Models only choose what villagers say and what they try to do; the simulation decides what happens. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the full map.

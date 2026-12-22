@@ -5,7 +5,7 @@ Agent Village is a deterministic village simulation (the **body**) with language
 ## Principles
 
 1. **Survival never depends on a model.** `instinct` handles critical needs. A villager standing beside food never starves.
-2. **Models choose from real options.** The prompt lists what is possible right now, with ids, distances and stock. Nothing is parsed from prose with regexes.
+2. **Models choose from real options.** The prompt lists what is possible right now, with ids, distances and stock. Nothing is parsed from prose with regexes while a model answers. A villager can also name an action that is not listed; it is checked like the rest, and he says why if it cannot be done.
 3. **Everything costs something real.** Buildings need a legal site, delivered materials and labor. Food is grown, picked, caught or cooked.
 4. **Gods act through one API.** The player and the rival god both call `applyPower`. The player has no limits; the rival spends mana. No model output is ever executed as code or shell.
 5. **`src/shared` and `src/sim` are isomorphic.** No Node APIs, no `Date.now`, no `Math.random`. They run in Node, in tests at fast-forward, and in a browser.
@@ -34,7 +34,7 @@ src/sim/fate/     Fate.js arcs.js bonds.js family.js fever.js fire.js grief.js l
 src/sim/society/  Society.js Climate.js Wildlife.js laws.js
 src/mind/         catalog.js wires.js Gateway.js Budget.js parse.js prompts.js Mind.js personas.js
                   offline mind: MockGateway.js folk.js folkLines.js folkTalk.js folkMemory.js
-src/divine/       powers.js interpret.js (readers in grammar.js wishes.js decrees.js idioms.js orders.js spelling.js) vigil.js
+src/divine/       powers.js reader.js (asks a model what the player means) warning.js (what a harmful wish would do) interpret.js (the offline reader; intent.js tells an order from a question or a plea; readers in grammar.js wishes.js decrees.js idioms.js orders.js spelling.js) vigil.js
                   RivalGod.js (policy.js pleas.js plots.js parley.js quips.js)
 src/server/       start.js host.js http.js ws.js protocol.js guard.js static.js repair.js village.js
 src/store/        Store.js
@@ -144,17 +144,19 @@ The mind decides who thinks next (someone was spoken to, a god whispered, a task
 ```
 Every field is optional. The scene includes feelings, family, arc, illness, what the villager has seen and why a request cannot be done (`scene.hindrance`). `say` starts or continues a conversation. A slow, failing or over-budget model leaves the villager on instinct. Models that fail repeatedly are benched and the villager borrows another model until it recovers. `status()` gives each paused provider and model a `trouble` kind that the client turns into advice. A scripted answer to the player while models are live carries `scripted: "budget"|"models"`.
 
+`Budget.js` holds one cap per rolling hour. `Infinity` means no cap and travels as `capUsdPerHour: null` with `unlimited: true`. Order of priority: the player's words, whispers, neighbour chatter, plans. Chatter and plans are also paced from two small purses. While there is a cap, `budget.priceCeiling("reply")` falls as the chatter purse empties and `gateway.everydayModel` lends expensive villagers a cheap model for neighbour chatter only; `citizen.lentMind` tells the client. `budget.choose(usd|Infinity|null)` changes the cap while playing (`null` goes back to `.env`): it refills the purses, and lowering it starts the hour's count again so nobody is locked out. The choice is saved with the village.
+
 Sim hooks used by the mind: `sim.say(citizen, toId|null, text, tone)`, `sim.remember(citizen, text, weight)`, `startTask`, `sim.optionsFor(citizen) -> [{action, params, label, distance}]`, `sim.contextFor(citizen)`.
 
 ## Divine (`src/divine`)
 
 ```js
 applyPower(sim, {power, ...params}, {by:"player"|"rival"}) -> {ok, error, power, params, affected:[ids]}
-interpretWill(text, {sim, gateway, godModel, language, selection}) -> {actions:[{power,...}], later:[{when, every, order}], note, source:"model"|"local"}
+interpretWill(text, {sim, gateway, godModel, language, selection, previous, pending, held}) -> {kind, actions:[{power,...}], later:[{when, every, order, actions}], forget, ask, doubt, capped, note, source:"model"|"local"}
 createVigil({sim, read, saved}) -> { add, update(dt), clear, list, serialize, onDue(fn), stop }
 createRivalGod({sim, gateway, modelId, language}) -> { name, temper, mana, enabled, faith, log, update(dt), converse(text)->{reply, results}, setEnabled(b), setTemper("kind"|"trickster"|"cruel"), hearPrayer(p), snapshot, serialize, hydrate }
 ```
-`applyPower` validates and clamps everything and emits `power` with what really happened. `interpretWill` has a local Spanish and English parser that works with no model. The player is never refused, overridden or charged. An order it cannot do is answered with the closest one it can.
+`applyPower` validates and clamps everything and emits `power` with what really happened. With a key, a model reads every text the player types; after a failure a second one, of another family or provider, is asked (at most 10 + 8 seconds, 16 + 8 when `GOD_MODEL` is a slow one). With no key, or after both fail, a local Spanish and English parser reads it, and anything harmful waits for a yes: the reply carries `ask: {id, text}`, answered with `POST /api/will {id, confirm}` or by typing. `POST /api/god/chat` works the same way. A clear order read by a model is never asked back. The model's reading waits for a yes only when the model itself asks, or when it would kill or destroy and the words do not seem to ask for it (`doubt`) or name someone to spare who is not spared. A question expires after two minutes. A reply read without a model because the spending cap was reached carries `capped: true`. A law written with the law tool and no `effect` is read the same way, and the reply of `POST /api/power` then also carries `source` and `note`. The player is never refused, overridden or charged. An order it cannot do is answered with the closest one it can.
 
 Orders with a condition or a moment ("cuando sea de noche, que nieve") wait in the vigil, which the host checks on every step and keeps in the save.
 
@@ -164,7 +166,7 @@ The rival's plans live in `plots.js`: each has steps minutes apart, a warning, a
 
 `POST` bodies and WebSocket messages are JSON. The server binds to `127.0.0.1` unless `HOST` is set and rejects cross-origin writes.
 
-HTTP: `GET /api/state`, `GET /api/citizen/:id`, `GET /api/status`, `GET /api/history`, `GET /api/health`, `POST /api/say {to, text}`, `POST /api/attend {to}` (the villager waits about nine seconds while the player types), `POST /api/power {power,...}`, `POST /api/will {text, selection}`, `POST /api/god/chat {text}`, `POST /api/god/settings {enabled, temper}`, `POST /api/sim {paused, speed, language}`, `POST /api/reset {seed}`. Static: `/`, `/shared/*`, `/vendor/three/*`.
+HTTP: `GET /api/state`, `GET /api/citizen/:id`, `GET /api/status`, `GET /api/history`, `GET /api/health`, `POST /api/say {to, text}`, `POST /api/attend {to, keep}` (the villager waits about nine seconds while the player types; `keep: true` renews an open conversation and never starts one), `POST /api/power {power,...}`, `POST /api/will {text, selection}` or `{id, confirm}`, `POST /api/god/chat {text}` or `{id, confirm}`, `POST /api/god/settings {enabled, temper}`, `POST /api/sim {paused, speed, language}`, `POST /api/budget {cap}` (0 to 1000, `"off"` or `"env"`), `POST /api/reset {seed}`. Static: `/`, `/shared/*`, `/vendor/three/*`.
 
 WebSocket server to client:
 - `{type:"init", data: snapshot}`

@@ -58,7 +58,7 @@ export function createCinema({ view, shots, calm = false, hint, onend }) {
     if (value.flow || calm) return begin(value);
     veil.classList.add("shut");
     clearTimeout(cutTimer);
-    shot = { ...shot, ms: Infinity };
+    shot = { ...shot, ms: Infinity, pose: null };
     cutTimer = setTimeout(() => {
       if (ended) return;
       begin(value);

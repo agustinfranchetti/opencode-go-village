@@ -148,7 +148,7 @@ function createVoice(scene, rng) {
   let spoken = fold([...(scene.recentLines ?? []), ...(scene.crowdLines ?? [])].join("\n"));
 
   const slots = {
-    me: firstName(me.name), age: me.age, trait: me.trait, bio: me.bio, ambition: persona.ambition, Ambition: capital(persona.ambition), fear: persona.fear,
+    me: firstName(me.name), age: me.age, trait: me.trait, bio: me.bio?.replace(/\.\s*$/, ""), ambition: persona.ambition, Ambition: capital(persona.ambition), fear: persona.fear,
     task: me.taskLabel ? lowerFirst(me.taskLabel) : "", food: Math.round(village.food), count: village.population, weather: village.weatherName, season: village.seasonName,
     friend: firstName(friend?.name), rival: firstName(rival?.name), animal: village.threat?.name, site: village.sites[0]?.name, proposal: village.proposals[0]?.text, event: village.lastEvent,
   };

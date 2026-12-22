@@ -107,7 +107,8 @@ export function createSaga({ person, linked = (text) => [text], nameOf, rivalNam
     },
     killed: (list) => {
       const heroes = list.filter((e) => ["wolf", "bear"].includes(e.kind) && nameOf(e.by));
-      return heroes.length ? line("saga.hunted", { by: some(uniqueBy(heroes, (e) => e.by).map((e) => who(e.by, e.byName))), kind: tEnum("animal", heroes[0].kind) }) : [];
+      const names = uniqueBy(heroes, (e) => e.by).map((e) => who(e.by, e.byName));
+      return heroes.length ? line(names.length > 1 ? "saga.hunted.many" : "saga.hunted", { by: some(names), kind: tEnum("animal", heroes[0].kind) }) : [];
     },
     died: (list) => list.map((e) => {
       const cause = has(`saga.cause.${e.cause}`) ? t(`saga.cause.${e.cause}`) : tEnum("cause", e.cause, "");

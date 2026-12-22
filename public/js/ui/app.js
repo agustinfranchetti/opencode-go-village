@@ -490,7 +490,8 @@ export function createApp({ root, net, loadView }) {
       card: null, lens: null, walk: null, modeKey: "",
     };
     node.append(...hud.topbar.nodes, hud.saints.node, hud.herald.node, hud.medals.node, hud.godbar.node, hud.toasts.node);
-    fill(root, node, title?.node);
+    for (const child of [...root.childNodes]) if (child !== title?.node) child.remove();
+    root.prepend(node);
     renderCard();
     if (offline) node.append(outage);
   }

@@ -1,7 +1,7 @@
 export const LINES = {
   es: {
     talk: {
-      introduced: ["{guest}. Lindo nombre. Yo soy {me}, y si te quedás a comer ya somos conocidos.", "Un gusto, {guest}. Soy {me}. De mí dicen: «{bio}»", "Hola, {guest}. {me}. Acá los nombres se aprenden rápido, somos {count}."],
+      introduced: ["{guest}. Lindo nombre. Yo soy {me}, y si te quedás a comer ya somos conocidos.", "Un gusto, {guest}. Soy {me}. De mí dicen: «{bio}».", "Hola, {guest}. {me}. Acá los nombres se aprenden rápido, somos {count}."],
       probe: ["No sé de qué hablás. Yo soy {me} y tengo las manos llenas de barro.", "¿Eso es una palabra de tu pueblo? Acá no la usamos.", "Hablás raro. ¿Te dio mucho el sol?"],
       comfort: ["Si me lo decís así, casi te creo.", "No es miedo. Bueno, un poco sí. Pero me quedo.", "Está bien. Respiro. Ya está."],
       confide: ["Conmigo se queda. Tengo la boca cerrada y pocos dientes para abrirla.", "No digo nada. Ni dormid{o|a}.", "Queda acá. Pero ahora me va a picar la curiosidad toda la noche."],
@@ -18,7 +18,7 @@ export const LINES = {
       voice: ["¿Quién habla? No hay nadie acá… ¿Sos vos, el de arriba?", "Una voz sin boca. Bien. Hoy no comí suficiente o esto es en serio.", "Te oigo clarito, como si estuvieras adentro de mi cabeza."],
       howGood: ["Bien, la verdad. {fact}", "Mejor que ayer. {fact}", "Con ganas de hacer cosas. {fact}"],
       howBad: ["Más o menos. {fact}", "Tirando. {fact}", "Si te digo que bien, te miento. {fact}"],
-      who: ["Soy {me}, {age} años. De mí dicen: «{bio}»", "{me}. En el pueblo cuentan esto: «{bio}». La mitad es cierta.", "Soy {me}. Dicen que soy {trait}. No voy a discutirlo."],
+      who: ["Soy {me}, {age} años. De mí dicen: «{bio}».", "{me}. En el pueblo cuentan esto: «{bio}». La mitad es cierta.", "Soy {me}. Dicen que soy {trait}. No voy a discutirlo."],
       origin: ["De un lugar que ya no está. El resto te lo cuento con algo caliente en la mano.", "De lejos. Llegué con lo puesto y me quedé por la gente.", "¿De mi pasado? Acá resumen así: «{bio}». Yo no lo diría mejor."],
       ambition: ["¿Querés la verdad? Quiero {ambition}. Reíte si querés.", "Quiero {ambition}. Con eso me alcanza y me sobra.", "Algo simple y difícil: quiero {ambition}."],
       fearQuestion: ["Me da miedo {fear}. Y no se lo repitas a nadie.", "Me asusta {fear}. Listo, lo dije.", "De noche me da miedo {fear}. De día, trabajo."],
@@ -116,7 +116,7 @@ export const LINES = {
   },
   en: {
     talk: {
-      introduced: ["{guest}. Good name. I'm {me}, and if you stay for dinner we're no longer strangers.", "Pleased to meet you, {guest}. I'm {me}. About me they say: «{bio}»", "Hello, {guest}. {me}. You'll learn the names quickly here, there are {count} of us."],
+      introduced: ["{guest}. Good name. I'm {me}, and if you stay for dinner we're no longer strangers.", "Pleased to meet you, {guest}. I'm {me}. About me they say: «{bio}».", "Hello, {guest}. {me}. You'll learn the names quickly here, there are {count} of us."],
       probe: ["I don't know what you mean. I'm {me} and my hands are full of mud.", "Is that a word from your village? We don't use it here.", "You talk strangely. Too much sun?"],
       comfort: ["When you say it like that, I almost believe you.", "It isn't fear. Well, some of it is. But I'm staying.", "All right. Breathing. There."],
       confide: ["It stays with me.", "Not a word. Not even in my sleep.", "It goes no further. But now I'll be wondering all night."],
@@ -133,8 +133,8 @@ export const LINES = {
       voice: ["Who said that? There's nobody here… Is it you, up there?", "A voice with no mouth. Right. Either I skipped lunch or this is real.", "I hear you clearly, as if you were inside my head."],
       howGood: ["Good, honestly. {fact}", "Better than yesterday. {fact}", "Itching to get things done. {fact}"],
       howBad: ["So-so. {fact}", "Hanging on. {fact}", "If I said fine, I'd be lying. {fact}"],
-      who: ["I'm {me}, {age}. This is what they say of me: \"{bio}\"", "{me}. Around here the story goes: \"{bio}\" Half of it is true.", "They say I'm {trait}. I won't argue."],
-      origin: ["From a place that's gone. The rest I'll tell with something warm in my hands.", "From far away. I arrived with the clothes on my back and stayed for the people.", "My past? Here they sum it up like this: \"{bio}\" I couldn't say it better."],
+      who: ["I'm {me}, {age}. This is what they say of me: \"{bio}.\"", "{me}. Around here the story goes: \"{bio}.\" Half of it is true.", "They say I'm {trait}. I won't argue."],
+      origin: ["From a place that's gone. The rest I'll tell with something warm in my hands.", "From far away. I arrived with the clothes on my back and stayed for the people.", "My past? Here they sum it up like this: \"{bio}.\" I couldn't say it better."],
       ambition: ["The truth? I want {ambition}. Laugh if you like.", "I want {ambition}. That would be plenty.", "Something simple and hard: I want {ambition}."],
       fearQuestion: ["What scares me is {fear}. Don't repeat that.", "I'm afraid of {fear}. There, I said it.", "At night I dread {fear}. By day, I work."],
       doing: ["Busy with this: {task}. If I don't, nobody will.", "Now? {task}. You can watch or you can help.", "{task}. Not glorious, but somebody eats because of it."],
